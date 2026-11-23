@@ -1,0 +1,35 @@
+KUET CSE Windows installation and database update
+=================================================
+
+1. Install "KUET CSE Interface Setup 1.0.1.exe".
+2. Open "KUET CSE Interface" once. It creates a new local PostgreSQL
+   database and tables automatically. No Docker, Node.js, or internet is
+   required on the installed PC.
+3. Install "TV Player Setup 1.1.0.exe" on the SAME Windows PC. Set the TV
+   as an extended display in Windows settings, then map it in TV Player.
+   The player reads http://127.0.0.1:3000 from the Interface app.
+
+Database update command (PowerShell)
+------------------------------------
+Run this after installing a NEW Interface version. It keeps existing records.
+Close the Interface from its system-tray menu first, then paste:
+
+$exe = Get-ChildItem "$env:LOCALAPPDATA\Programs" -Filter 'KUET CSE Interface.exe' -Recurse -File -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty FullName
+if (-not $exe) { $exe = Read-Host 'Paste the full path to KUET CSE Interface.exe' }
+& $exe --database-update
+
+The updater creates the database only if absent. It records schema version 1
+after the initial SQL finishes. On later versions it applies only numbered
+new upgrades. Before each upgrade it makes a PostgreSQL dump in:
+  %LOCALAPPDATA%\KUET CSE Interface\backups
+
+The database and uploaded TV images live in:
+  %LOCALAPPDATA%\KUET CSE Interface
+
+Do not delete that folder during reinstall or upgrade. Save a copy of the
+whole folder separately before moving to another PC. Installing on a new PC
+creates a new empty database; it does not copy the old PC's data.
+
+The local admin is generated per PC, with a random password in config.json
+inside the data folder. The dashboard opens directly for the Windows user.
+Ports 3000, 3001, and 55432 must be free on the PC.

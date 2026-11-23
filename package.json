@@ -1,0 +1,57 @@
+{
+  "name": "kuet-cse-automation-web",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "lint": "eslint src shared --max-warnings=0",
+    "typecheck": "tsc --noEmit",
+    "test": "node --require ./tests/register.cjs --test tests/*.test.cjs",
+    "verify:sql": "node scripts/verify-final-sql.mjs",
+    "test:database": "node --require ./tests/register.cjs --test tests/database.test.cjs",
+    "verify:release": "npm run verify:sql && npm run verify",
+    "verify": "npm run lint && npm run typecheck && npm test && npm run build"
+  },
+  "dependencies": {
+    "@napi-rs/canvas": "^0.1.100",
+    "@supabase/supabase-js": "^2.95.3",
+    "@types/bcryptjs": "^2.4.6",
+    "@types/papaparse": "^5.5.2",
+    "@vercel/analytics": "^1.6.1",
+    "bcryptjs": "^3.0.3",
+    "framer-motion": "^12.29.0",
+    "gsap": "^3.14.2",
+    "jspdf": "^4.2.0",
+    "jspdf-autotable": "^5.0.7",
+    "lucide-react": "^0.563.0",
+    "mammoth": "^1.11.0",
+    "next": "^16.2.7",
+    "ogl": "^1.0.11",
+    "papaparse": "^5.5.3",
+    "pdfjs-dist": "^5.7.284",
+    "pg": "^8.22.0",
+    "react": "^18",
+    "react-dom": "^18",
+    "sharp": "^0.35.4"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "^0.5.8",
+    "@types/node": "^20",
+    "@types/react": "^18",
+    "@types/react-dom": "^18",
+    "@typescript-eslint/eslint-plugin": "^8.53.1",
+    "@typescript-eslint/parser": "^8.53.1",
+    "autoprefixer": "^10.0.1",
+    "eslint": "^9.39.5",
+    "eslint-config-next": "^16.2.7",
+    "postcss": "^8",
+    "tailwindcss": "^3.4.1",
+    "typescript": "^5"
+  },
+  "engines": {
+    "node": ">=22 <25",
+    "npm": ">=10"
+  }
+}

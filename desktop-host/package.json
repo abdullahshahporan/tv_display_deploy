@@ -1,0 +1,28 @@
+{
+  "name": "kuet-cse-interface",
+  "version": "1.0.1",
+  "private": true,
+  "main": "main.cjs",
+  "description": "Local Windows dashboard and database host",
+  "build": {
+    "appId": "bd.ac.kuet.cse.interface",
+    "productName": "KUET CSE Interface",
+    "electronVersion": "43.2.0",
+    "asar": true,
+    "directories": { "output": "release" },
+    "files": ["main.cjs", "engine.cjs", "upgrades.cjs", "package.json"],
+    "extraResources": [
+      { "from": "vendor/postgresql-17", "to": "postgresql" },
+      { "from": "vendor/postgrest/postgrest.exe", "to": "postgrest.exe" },
+      { "from": "vendor/node.exe", "to": "node.exe" },
+      { "from": "engine.cjs", "to": "engine.cjs" },
+      { "from": "upgrades.cjs", "to": "upgrades.cjs" },
+      { "from": "runtime-web", "to": "web" },
+      { "from": "../deploy/sql/plain-postgres.sql", "to": "plain-postgres.sql" },
+      { "from": "../node_modules/bcryptjs", "to": "bcryptjs" },
+      { "from": "../tv-player-app/public/tray-icon.png", "to": "tray-icon.png" }
+    ],
+    "win": { "target": "nsis" },
+    "nsis": { "oneClick": false, "allowToChangeInstallationDirectory": true, "deleteAppDataOnUninstall": false }
+  }
+}
