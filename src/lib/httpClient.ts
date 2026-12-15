@@ -39,6 +39,8 @@ export class RateLimitError extends Error {
 interface RequestOptions {
   headers?: Record<string, string>;
   signal?: AbortSignal;
+  /** getList only: throw on HTTP/network failure instead of returning []. */
+  strict?: boolean;
 }
 
 const DEFAULT_HEADERS: Record<string, string> = {
@@ -66,7 +68,7 @@ class HttpClient {
         headers: { ...DEFAULT_HEADERS, ...options?.headers },
         signal: options?.signal,
       });
-      return this.handleResponse<T>(response);
+      return await this.handleResponse<T>(response);
     } catch (error) {
       return this.handleError(error);
     }
@@ -80,7 +82,11 @@ class HttpClient {
         headers: { ...DEFAULT_HEADERS, ...options?.headers },
         signal: options?.signal,
       });
-      if (!response.ok) return [];
+      if (!response.ok) {
+        if (!options?.strict) return [];
+        const body = await response.json().catch(() => null);
+        throw new Error(body?.error || body?.message || `Server returned ${response.status}`);
+      }
       const json = await response.json();
       if (json && typeof json === 'object') {
         if (Array.isArray(json.data)) {
@@ -88,7 +94,11 @@ class HttpClient {
         }
       }
       return Array.isArray(json) ? json : [];
-    } catch {
+    } catch (error) {
+      // Legacy callers expect an empty list; strict callers show the error.
+      if (options?.strict) {
+        throw error instanceof TypeError ? new Error('The server could not be reached.') : error;
+      }
       return [];
     }
   }
@@ -101,7 +111,7 @@ class HttpClient {
         body: JSON.stringify(body),
         signal: options?.signal,
       });
-      return this.handleResponse<T>(response);
+      return await this.handleResponse<T>(response);
     } catch (error) {
       return this.handleError(error);
     }
@@ -115,7 +125,7 @@ class HttpClient {
         body: JSON.stringify(body),
         signal: options?.signal,
       });
-      return this.handleResponse<T>(response);
+      return await this.handleResponse<T>(response);
     } catch (error) {
       return this.handleError(error);
     }
@@ -129,7 +139,7 @@ class HttpClient {
         headers: { ...DEFAULT_HEADERS, ...options?.headers },
         signal: options?.signal,
       });
-      return this.handleResponse<void>(response);
+      return await this.handleResponse<void>(response);
     } catch (error) {
       return this.handleError(error);
     }

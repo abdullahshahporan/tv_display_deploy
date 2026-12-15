@@ -6,6 +6,7 @@
 
 "use client";
 
+import { MotionConfig } from 'framer-motion';
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, ReactNode } from 'react';
 
 // ── Types ──────────────────────────────────────────────
@@ -21,6 +22,10 @@ interface ThemeContextType {
 
 const STORAGE_KEY = 'theme';
 const DEFAULT_THEME: Theme = 'light';
+
+/** Runs inline in <head> before first paint so a saved dark theme never flashes white. */
+export const THEME_INIT_SCRIPT =
+  `try{if(localStorage.getItem('${STORAGE_KEY}')==='dark')document.documentElement.classList.add('dark')}catch(e){}`;
 
 // ── Storage Helpers ────────────────────────────────────
 
@@ -48,13 +53,11 @@ const ThemeContext = createContext<ThemeContextType | undefined>(undefined);
 
 export function ThemeProvider({ children }: { children: ReactNode }) {
   const [theme, setTheme] = useState<Theme>(DEFAULT_THEME);
-  const [mounted, setMounted] = useState(false);
 
+  // The <html> class is already set before paint by THEME_INIT_SCRIPT (layout.tsx);
+  // this only syncs React state so the toggle shows the right icon.
   useEffect(() => {
-    const saved = loadTheme();
-    setTheme(saved);
-    applyTheme(saved);
-    setMounted(true);
+    setTheme(loadTheme());
   }, []);
 
   const toggleTheme = useCallback(() => {
@@ -67,11 +70,11 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
 
   const value = useMemo<ThemeContextType>(() => ({ theme, toggleTheme }), [theme, toggleTheme]);
 
-  if (!mounted) return null;
-
   return (
     <ThemeContext.Provider value={value}>
-      {children}
+      <MotionConfig reducedMotion="user">
+        {children}
+      </MotionConfig>
     </ThemeContext.Provider>
   );
 }

@@ -1,18 +1,18 @@
 "use client";
 
-import SpotlightCard from '@/components/ui/SpotlightCard';
+import { Button, IconButton } from '@/components/ui/Button';
+import { Avatar, Badge, type BadgeTone, PageHeader, StatCard, TableCard, TableSkeletonRows } from '@/components/ui/Display';
+import { Alert, EmptyState, useConfirm, useToast } from '@/components/ui/Feedback';
+import { Input, SearchInput, Select } from '@/components/ui/Form';
+import { Modal } from '@/components/ui/Modal';
+import { courseAllocationUploadConfig, FileUploadModal } from '@/components/upload';
+import { cn } from '@/lib/cn';
 import { DBCourse, isSupabaseConfigured, supabase } from '@/lib/supabase';
-import { AnimatePresence, motion } from 'framer-motion';
-import { useCallback, useEffect, useState } from 'react';
-import { Check, Search, UserPlus, Upload } from 'lucide-react';
-import { FileUploadModal, courseAllocationUploadConfig } from '@/components/upload';
-import { Select } from '@/components/ui/FormPicker';
+import { SESSIONS } from '@/modules/ClassRoutine/constants';
+import { BookOpen, BookUser, Check, CircleAlert, RefreshCw, Upload, UserPlus, Users, X } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 
 // Types for API responses
-interface TeacherProfile {
-  email: string;
-}
-
 interface TeacherData {
   user_id: string;
   full_name: string;
@@ -21,25 +21,67 @@ interface TeacherData {
   designation: string;
   is_on_leave: boolean;
   leave_reason: string | null;
-  profiles: TeacherProfile;
+  /** false once the teacher was deactivated in Teacher Info. */
+  is_active: boolean;
+  profiles: { email: string };
 }
 
+type VisitingTeacher = { code: string; fullName: string; department: string };
+
 type AssignTeacherInput = {
-  teacherUserId?: string;
   teacherUserIds?: string[];
-  externalTeacherName?: string;
+  visiting?: VisitingTeacher;
 };
 
 interface OfferingData {
   id: string;
   course_id: string;
   teacher_user_id: string;
+  external_teacher_name?: string | null;
+  external_teacher_full_name?: string | null;
+  external_teacher_department?: string | null;
   term: string | null;
   session: string | null;
   section: string | null;
   is_active: boolean;
   courses: DBCourse;
-  teachers: TeacherData;
+  teachers: TeacherData | null;
+}
+
+const MAX_TEACHERS_PER_COURSE = 2;
+
+const COURSE_TYPES = ['Theory', 'Lab', 'Thesis', 'Project'] as const;
+const TYPE_TONE: Record<string, BadgeTone> = { Theory: 'info', Lab: 'brand', Thesis: 'accent', Project: 'neutral' };
+const typeLabel = (type: string) => (type === 'Lab' ? 'Lab / Sessional' : type);
+
+const DESIGNATION_LABEL: Record<string, string> = {
+  PROFESSOR: 'Professor',
+  ASSOCIATE_PROFESSOR: 'Associate Professor',
+  ASSISTANT_PROFESSOR: 'Assistant Professor',
+  LECTURER: 'Lecturer',
+};
+
+function errorFrom(body: unknown, fallback: string): string {
+  if (body && typeof body === 'object') {
+    const b = body as { error?: unknown; message?: unknown };
+    if (typeof b.error === 'string') return b.error;
+    if (typeof b.message === 'string') return b.message;
+  }
+  return fallback;
+}
+
+function offeringTeacherName(offering: OfferingData): string {
+  if (offering.teachers?.full_name) return offering.teachers.full_name;
+  const code = offering.external_teacher_name;
+  const full = offering.external_teacher_full_name;
+  if (full && code) return `${full} (${code})`;
+  return full || code || 'Unknown teacher';
+}
+
+/** Session the server would pick when none is sent (matches resolveSession in the API). */
+function defaultSession(): string {
+  const year = new Date().getFullYear();
+  return `${year - 1}-${year}`;
 }
 
 // ==========================================
@@ -47,328 +89,259 @@ interface OfferingData {
 // ==========================================
 function AssignTeacherModal({
   course,
+  session,
   allTeachers,
   existingAssignments,
   onClose,
   onAssign,
   assigning,
+  serverError,
 }: {
-  course: DBCourse;
+  course: DBCourse | null;
+  session: string;
   allTeachers: TeacherData[];
-  existingAssignments: string[]; // teacher user_ids already assigned
+  existingAssignments: string[];
   onClose: () => void;
   onAssign: (input: AssignTeacherInput) => void;
   assigning: boolean;
+  serverError: string | null;
 }) {
   const [search, setSearch] = useState('');
   const [selectedTeacherIds, setSelectedTeacherIds] = useState<string[]>([]);
-  const [externalTeacherName, setExternalTeacherName] = useState('');
-  const cleanedExternalTeacherName = externalTeacherName.trim().replace(/\s+/g, ' ');
-  const remainingSlots = Math.max(0, 2 - existingAssignments.length);
-  const canSelectMoreTeachers = selectedTeacherIds.length < remainingSlots;
+  const [visiting, setVisiting] = useState<VisitingTeacher>({ code: '', fullName: '', department: '' });
 
-  const filteredTeachers = allTeachers.filter(
-    (t) =>
-      !existingAssignments.includes(t.user_id) &&
-      !t.is_on_leave &&
-      t.department !== 'External' &&
-      (t.full_name.toLowerCase().includes(search.toLowerCase()) ||
-        t.designation.toLowerCase().includes(search.toLowerCase()))
+  useEffect(() => {
+    setSearch('');
+    setSelectedTeacherIds([]);
+    setVisiting({ code: '', fullName: '', department: '' });
+  }, [course?.id]);
+
+  const visitingCode = visiting.code.trim().toUpperCase();
+  const visitingCodeValid = /^[A-Z0-9]{1,12}$/.test(visitingCode);
+  const visitingStarted = Boolean(visitingCode || visiting.fullName.trim() || visiting.department.trim());
+  const updateVisiting = (field: keyof VisitingTeacher) => (e: React.ChangeEvent<HTMLInputElement>) => {
+    setVisiting((current) => ({ ...current, [field]: e.target.value }));
+    setSelectedTeacherIds([]);
+  };
+  const remainingSlots = Math.max(0, MAX_TEACHERS_PER_COURSE - existingAssignments.length);
+  const canSelectMore = selectedTeacherIds.length < remainingSlots;
+
+  const term = search.trim().toLowerCase();
+  const available = allTeachers.filter(
+    (t) => t.is_active && !existingAssignments.includes(t.user_id) && !t.is_on_leave && t.department !== 'External',
   );
+  const filteredTeachers = available.filter(
+    (t) =>
+      !term ||
+      t.full_name.toLowerCase().includes(term) ||
+      (DESIGNATION_LABEL[t.designation] ?? t.designation).toLowerCase().includes(term),
+  );
+  const onLeaveCount = allTeachers.filter(
+    (t) => t.is_active && t.is_on_leave && t.department !== 'External' && !existingAssignments.includes(t.user_id),
+  ).length;
 
-  const onLeaveCount = allTeachers.filter((t) => t.is_on_leave && t.department !== 'External' && !existingAssignments.includes(t.user_id)).length;
+  const toggle = (id: string) => {
+    if (selectedTeacherIds.includes(id)) {
+      setSelectedTeacherIds((current) => current.filter((x) => x !== id));
+      return;
+    }
+    if (!canSelectMore) return;
+    setSelectedTeacherIds((current) => [...current, id]);
+    setVisiting({ code: '', fullName: '', department: '' });
+  };
+
+  const submit = () => {
+    if (selectedTeacherIds.length > 0) onAssign({ teacherUserIds: selectedTeacherIds });
+    else if (visitingCodeValid) {
+      onAssign({
+        visiting: {
+          code: visitingCode,
+          fullName: visiting.fullName.trim().replace(/\s+/g, ' '),
+          department: visiting.department.trim().toUpperCase(),
+        },
+      });
+    }
+  };
+
+  const count = selectedTeacherIds.length;
 
   return (
-    <motion.div
-      initial={{ opacity: 0 }}
-      animate={{ opacity: 1 }}
-      exit={{ opacity: 0 }}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4"
-      onClick={(e) => e.target === e.currentTarget && onClose()}
+    <Modal
+      open={course !== null}
+      onClose={onClose}
+      dismissible={!assigning}
+      icon={UserPlus}
+      size="lg"
+      title="Assign teacher"
+      description={course ? `${course.code} — ${course.title}, session ${session}` : undefined}
+      footer={
+        <>
+          <Button variant="secondary" onClick={onClose} disabled={assigning}>Cancel</Button>
+          <Button
+            icon={UserPlus}
+            onClick={submit}
+            loading={assigning}
+            disabled={count === 0 && !visitingCodeValid}
+          >
+            {count > 1 ? `Assign ${count} teachers` : visitingStarted && count === 0 ? 'Assign visiting teacher' : 'Assign teacher'}
+          </Button>
+        </>
+      }
     >
-      <motion.div
-        initial={{ scale: 0.9, y: 40 }}
-        animate={{ scale: 1, y: 0 }}
-        exit={{ scale: 0.9, y: 40 }}
-        transition={{ type: 'spring', damping: 25, stiffness: 300 }}
-        className="w-full max-w-md bg-white dark:bg-[#161a1d] border border-gray-200 dark:border-[#3d4951] rounded-2xl shadow-2xl overflow-hidden"
-      >
-        {/* Header */}
-        <div className="px-6 py-4 border-b border-gray-200 dark:border-[#3d4951] bg-gray-50 dark:bg-[#0b090a]">
-          <h2 className="text-lg font-bold text-gray-700 dark:text-white">Assign Teacher</h2>
-          <p className="text-sm text-gray-400 dark:text-[#b1a7a6] mt-0.5">
-            <span className="font-medium text-gray-700 dark:text-[#d3d3d3]">{course.code}</span> — {course.title}
-          </p>
-        </div>
+      <div className="space-y-5">
+        {serverError && <Alert tone="danger">{serverError}</Alert>}
 
-        {/* Search */}
-        <div className="px-6 pt-4">
-          <div className="mb-4 rounded-xl border border-dashed border-[#D9A299]/70 dark:border-red-400/40 bg-[#FFF7ED] dark:bg-red-950/10 p-3">
-            <label className="block text-xs font-semibold text-gray-700 dark:text-[#d3d3d3] mb-1">
-              External teacher
-            </label>
-            <p className="text-[11px] text-gray-400 dark:text-[#b1a7a6] mb-2">
-              If the teacher is not in the system, type the name here and assign.
-            </p>
-            <input
-              type="text"
-              value={externalTeacherName}
-              onChange={(e) => {
-                setExternalTeacherName(e.target.value);
-                setSelectedTeacherIds([]);
-              }}
-              placeholder="e.g. Dr. External Faculty"
-              className="w-full px-3 py-2 border border-[#D9A299]/50 dark:border-red-400/30 rounded-lg bg-white dark:bg-[#0b090a] text-gray-700 dark:text-white placeholder-gray-400/50 dark:placeholder-[#b1a7a6]/50 focus:ring-2 focus:ring-indigo-300 dark:focus:ring-red-400 focus:border-transparent text-sm transition-all"
-            />
-          </div>
-
-          <div className="mb-3 flex items-center justify-between gap-3">
+        <section>
+          <div className="mb-2 flex items-end justify-between gap-3">
             <div>
-              <p className="text-xs font-semibold text-gray-700 dark:text-white">Choose teachers</p>
-              <p className="text-[11px] text-gray-400 dark:text-[#b1a7a6]">
-                Select up to {remainingSlots} teacher{remainingSlots === 1 ? '' : 's'} for this course.
+              <h3 className="text-sm font-semibold text-ink">Department teachers</h3>
+              <p className="text-xs text-ink-muted">
+                Choose up to {remainingSlots} teacher{remainingSlots === 1 ? '' : 's'} for this course.
               </p>
             </div>
-            <span className="rounded-full border border-[#D9A299]/50 bg-[#FFF7ED] px-3 py-1 text-xs font-semibold text-gray-700 dark:border-red-400/30 dark:bg-red-500/10 dark:text-red-100">
-              {selectedTeacherIds.length}/{remainingSlots}
-            </span>
+            <Badge tone={count > 0 ? 'brand' : 'neutral'}>{count} of {remainingSlots} selected</Badge>
           </div>
 
-          <div className="relative">
-            <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400 dark:text-[#b1a7a6]/70" />
-            <input
-              type="text"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search teachers..."
-              className="w-full pl-10 pr-4 py-2 border border-gray-200 dark:border-[#3d4951] rounded-lg bg-white dark:bg-[#0b090a] text-gray-700 dark:text-white placeholder-gray-400/50 dark:placeholder-[#b1a7a6]/50 focus:ring-2 focus:ring-indigo-300 dark:focus:ring-red-400 focus:border-transparent text-sm transition-all"
-            />
-          </div>
-        </div>
+          <SearchInput value={search} onChange={setSearch} placeholder="Search by name or designation" />
 
-        {/* Teacher List */}
-        <div className="px-6 py-4 max-h-[40vh] overflow-y-auto space-y-2 [&::-webkit-scrollbar]:w-[4px] [&::-webkit-scrollbar-thumb]:bg-[#DCC5B2] dark:[&::-webkit-scrollbar-thumb]:bg-white/20 [&::-webkit-scrollbar-thumb]:rounded-full">
-          {filteredTeachers.length === 0 ? (
-            <p className="text-sm text-gray-400 dark:text-[#b1a7a6]/70 text-center py-4">
-              {allTeachers.length === 0 ? 'No teachers found in the system' : 'All teachers are already assigned or on leave'}
+          <ul className="mt-3 max-h-[38vh] space-y-1.5 overflow-y-auto pr-1" role="listbox" aria-multiselectable="true" aria-label="Teachers">
+            {filteredTeachers.length === 0 ? (
+              <li className="py-6 text-center text-sm text-ink-muted">
+                {available.length === 0 ? 'Every available teacher is already assigned or on leave.' : 'No teacher matches this search.'}
+              </li>
+            ) : (
+              filteredTeachers.map((teacher) => {
+                const selected = selectedTeacherIds.includes(teacher.user_id);
+                const disabled = !selected && !canSelectMore;
+                return (
+                  <li key={teacher.user_id}>
+                    <button
+                      type="button"
+                      role="option"
+                      aria-selected={selected}
+                      disabled={disabled}
+                      onClick={() => toggle(teacher.user_id)}
+                      className={cn(
+                        'flex w-full items-center gap-3 rounded-lg border px-3 py-2.5 text-left transition-colors duration-quick ease-std',
+                        selected
+                          ? 'border-brand bg-brand-soft'
+                          : 'border-line bg-surface hover:border-line-strong hover:bg-surface-muted',
+                        disabled && 'cursor-not-allowed opacity-50 hover:border-line hover:bg-surface',
+                      )}
+                    >
+                      <span
+                        aria-hidden
+                        className={cn(
+                          'flex h-5 w-5 shrink-0 items-center justify-center rounded-md border-2 transition-colors duration-quick',
+                          selected ? 'border-brand bg-brand text-brand-fg' : 'border-line-strong',
+                        )}
+                      >
+                        {selected && <Check className="h-3.5 w-3.5" strokeWidth={3} />}
+                      </span>
+                      <Avatar name={teacher.full_name} size="sm" />
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-sm font-medium text-ink">{teacher.full_name}</span>
+                        <span className="block text-xs text-ink-muted">{DESIGNATION_LABEL[teacher.designation] ?? teacher.designation}</span>
+                      </span>
+                    </button>
+                  </li>
+                );
+              })
+            )}
+          </ul>
+
+          {onLeaveCount > 0 && (
+            <p className="mt-2 text-xs text-ink-muted">
+              {onLeaveCount} teacher{onLeaveCount > 1 ? 's are' : ' is'} on leave and hidden from this list.
             </p>
-          ) : (
-            filteredTeachers.map((teacher) => {
-              const isSelected = selectedTeacherIds.includes(teacher.user_id);
-              const selectionDisabled = !isSelected && !canSelectMoreTeachers;
-              return (
-                <motion.button
-                  key={teacher.user_id}
-                  whileHover={selectionDisabled ? undefined : { scale: 1.01 }}
-                  whileTap={{ scale: 0.99 }}
-                  onClick={() => {
-                    if (isSelected) {
-                      setSelectedTeacherIds((current) => current.filter((id) => id !== teacher.user_id));
-                      return;
-                    }
-                    if (!canSelectMoreTeachers) return;
-                    setSelectedTeacherIds((current) => [...current, teacher.user_id]);
-                    setExternalTeacherName('');
-                  }}
-                  disabled={selectionDisabled}
-                  className={`w-full flex items-center gap-3 px-4 py-3 rounded-xl border transition-all duration-200 text-left ${
-                    isSelected
-                      ? 'bg-[#FFF7ED] border-[#D9A299] shadow-sm dark:bg-red-600/20 dark:border-red-400/50'
-                      : selectionDisabled
-                        ? 'bg-gray-50 text-gray-400 border-gray-200 opacity-60 cursor-not-allowed dark:bg-white/[0.02] dark:border-[#3d4951]'
-                        : 'bg-white dark:bg-white/[0.02] border-gray-200 dark:border-[#3d4951] hover:border-indigo-400/50 dark:hover:border-red-400/30'
-                  }`}
-                >
-                  {/* Checkbox */}
-                  <div className={`w-5 h-5 rounded-md border-2 flex items-center justify-center flex-shrink-0 transition-all ${
-                    isSelected
-                      ? 'bg-[#D9A299] dark:bg-red-600 border-[#D9A299] dark:border-red-400'
-                      : 'border-gray-200 dark:border-[#3d4951]'
-                  }`}>
-                    {isSelected && (
-                      <Check className="h-3.5 w-3.5 text-white" />
-                    )}
-                  </div>
-                  {/* Avatar */}
-                  <div className="w-9 h-9 rounded-full bg-indigo-100/30 dark:bg-red-600/30 border border-[#D9A299]/50 dark:border-red-400/40 flex items-center justify-center text-gray-700 dark:text-white text-sm font-semibold flex-shrink-0">
-                    {teacher.full_name.charAt(0)}
-                  </div>
-                  {/* Info */}
-                  <div className="flex-1 min-w-0">
-                    <p className="text-sm font-medium text-gray-700 dark:text-white truncate">{teacher.full_name}</p>
-                    <p className="text-xs text-gray-400 dark:text-[#b1a7a6]">{teacher.designation}</p>
-                  </div>
-                  {isSelected && (
-                    <span className="rounded-full bg-[#D9A299]/20 px-2 py-1 text-[11px] font-semibold text-gray-700 dark:bg-red-400/10 dark:text-red-100">
-                      Selected
-                    </span>
-                  )}
-                </motion.button>
-              );
-            })
           )}
-        </div>
+        </section>
 
-        {/* On Leave Notice */}
-        {onLeaveCount > 0 && (
-          <div className="px-6 py-2 text-xs text-amber-500 dark:text-amber-400/70 bg-amber-50 dark:bg-amber-500/5 border-t border-amber-200 dark:border-amber-500/10">
-            {onLeaveCount} teacher{onLeaveCount > 1 ? 's' : ''} on leave (hidden from list)
-          </div>
+        {remainingSlots > 0 && (
+          <section className="rounded-lg border border-dashed border-line-strong bg-surface-muted p-4">
+            <h3 className="text-sm font-semibold text-ink">Visiting teacher</h3>
+            <p className="mb-3 text-xs text-ink-muted">
+              Not in Teacher Info (for example from ECE, IEM or HUM)? Add them here for this course only. They are not added to the department list.
+            </p>
+            <div className="grid gap-3 sm:grid-cols-[minmax(0,9rem)_minmax(0,1fr)_minmax(0,7rem)]">
+              <Input
+                label="Short code"
+                value={visiting.code}
+                onChange={updateVisiting('code')}
+                placeholder="AWH"
+                maxLength={12}
+                error={visiting.code.trim() && !visitingCodeValid ? 'Letters and digits only' : undefined}
+              />
+              <Input label="Full name (optional)" value={visiting.fullName} onChange={updateVisiting('fullName')} placeholder="Dr. A. B. M. Aowlad Hossain" maxLength={120} />
+              <Input label="Department" value={visiting.department} onChange={updateVisiting('department')} placeholder="ECE" maxLength={20} />
+            </div>
+          </section>
         )}
-
-        {/* Footer */}
-        <div className="px-6 py-4 border-t border-gray-200 dark:border-[#3d4951] bg-gray-50/50 dark:bg-white/[0.02] flex items-center justify-end gap-3">
-          <button
-            onClick={onClose}
-            className="px-4 py-2 rounded-lg border border-gray-200 dark:border-[#3d4951] text-gray-700 dark:text-[#d3d3d3] hover:bg-[#DCC5B2]/30 dark:hover:bg-[#0b090a] transition-colors text-sm font-medium"
-          >
-            Cancel
-          </button>
-          <motion.button
-            whileHover={{ scale: 1.02 }}
-            whileTap={{ scale: 0.98 }}
-            onClick={() => {
-              if (selectedTeacherIds.length > 0) {
-                onAssign({ teacherUserIds: selectedTeacherIds });
-                return;
-              }
-              if (cleanedExternalTeacherName) {
-                onAssign({ externalTeacherName: cleanedExternalTeacherName });
-              }
-            }}
-            disabled={(selectedTeacherIds.length === 0 && !cleanedExternalTeacherName) || assigning}
-            className="inline-flex items-center gap-2 px-5 py-2 rounded-lg bg-gradient-to-r from-[#D9A299] to-[#DCC5B2] dark:from-[#ba181b] dark:to-[#e5383b] text-white font-medium text-sm shadow-lg shadow-[#D9A299]/25 dark:shadow-red-600/25 hover:from-[#C88989] hover:to-[#CCB5A2] dark:hover:from-[#e32a2d] dark:hover:to-[#ea5f62] transition-all disabled:opacity-50"
-          >
-            <UserPlus className="h-4 w-4" />
-            {assigning ? 'Assigning...' : selectedTeacherIds.length > 1 ? 'Assign Teachers' : 'Assign Teacher'}
-          </motion.button>
-        </div>
-      </motion.div>
-    </motion.div>
+      </div>
+    </Modal>
   );
 }
 
 // ==========================================
-// Remove Teacher Confirmation
-// ==========================================
-function RemoveTeacherModal({
-  teacherName,
-  courseCode,
-  courseTitle,
-  onClose,
-  onConfirm,
-  removing,
-}: {
-  teacherName: string;
-  courseCode: string;
-  courseTitle: string;
-  onClose: () => void;
-  onConfirm: () => void;
-  removing: boolean;
-}) {
-  return (
-    <motion.div
-      initial={{ opacity: 0 }}
-      animate={{ opacity: 1 }}
-      exit={{ opacity: 0 }}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4"
-      onClick={(e) => e.target === e.currentTarget && onClose()}
-    >
-      <motion.div
-        initial={{ scale: 0.9, y: 20 }}
-        animate={{ scale: 1, y: 0 }}
-        exit={{ scale: 0.9, y: 20 }}
-        className="w-full max-w-sm bg-white dark:bg-[#161a1d] border border-gray-200 dark:border-[#3d4951] rounded-2xl shadow-2xl overflow-hidden"
-      >
-        <div className="p-6 text-center">
-          <div className="w-14 h-14 mx-auto mb-4 rounded-full bg-amber-500/10 flex items-center justify-center">
-            <svg className="w-7 h-7 text-amber-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 7a4 4 0 11-8 0 4 4 0 018 0zM9 14a6 6 0 00-6 6v1h12v-1a6 6 0 00-6-6zM21 12h-6" />
-            </svg>
-          </div>
-          <h3 className="text-lg font-bold text-gray-700 dark:text-white mb-1">Remove Teacher</h3>
-          <p className="text-sm text-gray-400 dark:text-[#b1a7a6]">
-            Remove <span className="font-semibold text-gray-700 dark:text-white">{teacherName}</span> from
-          </p>
-          <p className="text-sm font-semibold text-gray-700 dark:text-white mt-0.5">
-            {courseCode} — {courseTitle}?
-          </p>
-        </div>
-        <div className="px-6 py-4 border-t border-gray-200 dark:border-[#3d4951] flex gap-3">
-          <button
-            onClick={onClose}
-            className="flex-1 px-4 py-2 rounded-lg border border-gray-200 dark:border-[#3d4951] text-gray-700 dark:text-[#d3d3d3] hover:bg-[#DCC5B2]/30 dark:hover:bg-[#0b090a] transition-colors text-sm font-medium"
-          >
-            Cancel
-          </button>
-          <motion.button
-            whileHover={{ scale: 1.02 }}
-            whileTap={{ scale: 0.98 }}
-            onClick={onConfirm}
-            disabled={removing}
-            className="flex-1 px-4 py-2 rounded-lg bg-amber-500 hover:bg-amber-600 text-white font-medium text-sm shadow-lg shadow-amber-500/25 transition-all disabled:opacity-50"
-          >
-            {removing ? 'Removing...' : 'Remove'}
-          </motion.button>
-        </div>
-      </motion.div>
-    </motion.div>
-  );
-}
-
-// ==========================================
-// Main Course Allocation Page
-// (Teacher Assignment Only — fetches from API)
+// Main page
 // ==========================================
 export default function CourseAllocationPage() {
+  const toast = useToast();
+  const confirm = useConfirm();
+
   const [courses, setCourses] = useState<DBCourse[]>([]);
   const [teachers, setTeachers] = useState<TeacherData[]>([]);
   const [offerings, setOfferings] = useState<OfferingData[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [assigning, setAssigning] = useState(false);
-  const [removing, setRemoving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [assignError, setAssignError] = useState<string | null>(null);
   const [filterType, setFilterType] = useState<string>('all');
+  const [filterStatus, setFilterStatus] = useState<'all' | 'unassigned' | 'assigned'>('all');
+  const [search, setSearch] = useState('');
   const [assignCourse, setAssignCourse] = useState<DBCourse | null>(null);
-  const [removeInfo, setRemoveInfo] = useState<{ offeringId: string; teacherName: string; courseCode: string; courseTitle: string } | null>(null);
-  const [realtimeStatus, setRealtimeStatus] = useState<string>('connecting');
-  const [successMsg, setSuccessMsg] = useState<string | null>(null);
+  const [syncMode, setSyncMode] = useState<'polling' | 'live' | 'off'>('off');
   const [showUpload, setShowUpload] = useState(false);
+  const [session, setSession] = useState('');
 
-  // Fetch all data
   const fetchData = useCallback(async () => {
+    setLoading(true);
     try {
-      setLoading(true);
-      const [coursesRes, teachersRes, offeringsRes] = await Promise.all([
-        fetch('/api/courses'),
-        fetch('/api/teachers'),
-        fetch('/api/course-offerings'),
-      ]);
-      const [coursesData, teachersData, offeringsData] = await Promise.all([
-        coursesRes.json(),
-        teachersRes.json(),
-        offeringsRes.json(),
-      ]);
+      const responses = await Promise.all([fetch('/api/courses'), fetch('/api/teachers'), fetch('/api/course-offerings')]);
+      const [coursesData, teachersData, offeringsData] = await Promise.all(responses.map((r) => r.json().catch(() => null)));
+      const failed = responses.findIndex((r) => !r.ok);
+      if (failed !== -1) {
+        const name = ['courses', 'teachers', 'course assignments'][failed];
+        throw new Error(errorFrom([coursesData, teachersData, offeringsData][failed], `Could not load ${name} (${responses[failed].status})`));
+      }
+
       setCourses(Array.isArray(coursesData) ? coursesData : []);
-      // Teachers API returns array of teacher objects with profile data
-      // Map to our expected shape
-      const mappedTeachers: TeacherData[] = (Array.isArray(teachersData) ? teachersData : []).map((t: any) => ({
-        user_id: t.user_id,
-        full_name: t.full_name || 'Unknown',
-        phone: t.phone || null,
-        department: t.department || 'CSE',
-        designation: t.designation || '',
-        is_on_leave: t.is_on_leave || false,
-        leave_reason: t.leave_reason || null,
-        profiles: {
-          email: t.profiles?.email || t.profile?.email || t.email || '',
-        },
-      }));
-      setTeachers(mappedTeachers);
-      setOfferings(Array.isArray(offeringsData) ? offeringsData : []);
-      setError(null);
-    } catch {
-      setError('Failed to load data');
+      const rawTeachers: Array<Record<string, unknown>> = Array.isArray(teachersData) ? teachersData : [];
+      setTeachers(
+        rawTeachers.map((t) => {
+          const profile = (t.profiles ?? t.profile) as { email?: string; is_active?: boolean } | undefined;
+          return {
+            user_id: String(t.user_id),
+            full_name: (t.full_name as string) || 'Unknown',
+            phone: (t.phone as string) || null,
+            department: (t.department as string) || 'CSE',
+            designation: (t.designation as string) || '',
+            is_on_leave: Boolean(t.is_on_leave),
+            leave_reason: (t.leave_reason as string) || null,
+            is_active: profile?.is_active !== false,
+            profiles: { email: profile?.email || (t.email as string) || '' },
+          };
+        }),
+      );
+      const loaded = Array.isArray(offeringsData)
+        ? (offeringsData as OfferingData[]).filter((offering) => !!(offering.teacher_user_id || offering.external_teacher_name))
+        : [];
+      setOfferings(loaded);
+      // First load: open on the newest session that already has assignments.
+      setSession((current) => current || loaded.map((o) => o.session || '').filter(Boolean).sort().pop() || defaultSession());
+      setLoadError(null);
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : 'Failed to load data');
     } finally {
       setLoading(false);
     }
@@ -378,395 +351,309 @@ export default function CourseAllocationPage() {
     fetchData();
   }, [fetchData]);
 
-  // ==========================================
-  // Supabase Real-Time Subscription
-  // ==========================================
+  // Keep the list fresh: local installs poll, hosted Supabase listens for changes.
   useEffect(() => {
     if (!isSupabaseConfigured()) return;
-    if ((process.env.NEXT_PUBLIC_SUPABASE_URL ?? '').startsWith('http://localhost:')) {
-      setRealtimeStatus('polling');
+    // The desktop build talks to 127.0.0.1, where no realtime server exists: poll instead.
+    const isLocal = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?/.test(process.env.NEXT_PUBLIC_SUPABASE_URL ?? '');
+    if (isLocal) {
+      setSyncMode('polling');
       const interval = setInterval(() => void fetchData(), 30_000);
       return () => clearInterval(interval);
     }
-
     const channel = supabase
       .channel('course-allocation-realtime')
-      .on(
-        'postgres_changes',
-        {
-          event: '*', // Listen to INSERT, UPDATE, DELETE
-          schema: 'public',
-          table: 'course_offerings',
-        },
-        (payload) => {
-          console.log('[Realtime] course_offerings changed:', payload.eventType, payload);
-          // Refetch all data to get joined teacher/course info
-          fetchData();
-        }
-      )
-      .subscribe((status) => {
-        console.log('[Realtime] Subscription status:', status);
-        setRealtimeStatus(status === 'SUBSCRIBED' ? 'connected' : status === 'CLOSED' ? 'disconnected' : 'connecting');
-      });
-
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'course_offerings' }, () => fetchData())
+      .subscribe((status) => setSyncMode(status === 'SUBSCRIBED' ? 'live' : 'off'));
     return () => {
       supabase.removeChannel(channel);
     };
   }, [fetchData]);
 
-  // Get offerings for a course
-  const getOfferingsForCourse = (courseId: string) =>
-    offerings.filter((o) => o.course_id === courseId);
+  const offeringsByCourse = useMemo(() => {
+    const map = new Map<string, OfferingData[]>();
+    for (const o of offerings) {
+      if (o.session !== session) continue;
+      const list = map.get(o.course_id) ?? [];
+      list.push(o);
+      map.set(o.course_id, list);
+    }
+    return map;
+  }, [offerings, session]);
 
-  // Get existing teacher IDs for a course
-  const getAssignedTeacherIds = (courseId: string) =>
-    getOfferingsForCourse(courseId).map((o) => o.teacher_user_id);
+  const filteredCourses = useMemo(() => {
+    const term = search.trim().toLowerCase();
+    return courses.filter((c) => {
+      const list = offeringsByCourse.get(c.id) ?? [];
+      if (filterType !== 'all' && (c.course_type || 'Theory') !== filterType) return false;
+      if (filterStatus === 'unassigned' && list.length > 0) return false;
+      if (filterStatus === 'assigned' && list.length === 0) return false;
+      if (!term) return true;
+      return (
+        c.code.toLowerCase().includes(term) ||
+        c.title.toLowerCase().includes(term) ||
+        list.some((o) => offeringTeacherName(o).toLowerCase().includes(term))
+      );
+    });
+  }, [courses, offeringsByCourse, filterType, filterStatus, search]);
 
-  // Filter courses
-  const filteredCourses = courses.filter((c) => {
-    const matchesType = filterType === 'all' || (c.course_type || 'Theory').toLowerCase() === filterType.toLowerCase();
-    return matchesType;
-  });
+  const unassigned = courses.filter((c) => (offeringsByCourse.get(c.id)?.length ?? 0) === 0).length;
+  const sessionAssignments = [...offeringsByCourse.values()].reduce((sum, list) => sum + list.length, 0);
+  const sessionOptions = [...new Set([...SESSIONS, ...offerings.map((o) => o.session || '').filter(Boolean), session].filter(Boolean))].sort().reverse();
 
-  // Assign teacher
-  const handleAssign = async ({ teacherUserId, teacherUserIds, externalTeacherName }: AssignTeacherInput) => {
+  const openAssign = (course: DBCourse) => {
+    setAssignError(null);
+    setAssignCourse(course);
+  };
+
+  const handleAssign = async ({ teacherUserIds, visiting }: AssignTeacherInput) => {
     if (!assignCourse) return;
+    setAssigning(true);
+    setAssignError(null);
+    const targets: Array<string | undefined> = teacherUserIds?.length ? teacherUserIds : [undefined];
+    let saved = 0;
     try {
-      setAssigning(true);
-      const selectedTeacherIds = teacherUserIds?.length ? teacherUserIds : teacherUserId ? [teacherUserId] : [];
-      const assignments = selectedTeacherIds.length > 0 ? selectedTeacherIds : [undefined];
-
-      for (const selectedTeacherId of assignments) {
+      for (const teacherId of targets) {
         const res = await fetch('/api/course-offerings', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             course_id: assignCourse.id,
-            teacher_user_id: selectedTeacherId,
-            external_teacher_name: selectedTeacherId ? undefined : externalTeacherName,
+            teacher_user_id: teacherId,
+            session,
+            external_teacher_name: teacherId ? undefined : visiting?.code,
+            external_teacher_full_name: teacherId ? undefined : visiting?.fullName || undefined,
+            external_teacher_department: teacherId ? undefined : visiting?.department || undefined,
           }),
         });
-        const result = await res.json();
-        if (!res.ok || !result.success) {
-          setError(result.error || 'Failed to assign teacher');
-          return;
+        const result = await res.json().catch(() => null);
+        if (!res.ok || result?.success === false) {
+          throw new Error(errorFrom(result, `Failed to assign teacher (${res.status})`));
         }
+        saved += 1;
       }
-
-      await fetchData();
-      setAssignCourse(null);
-      setError(null);
-      setSuccessMsg(
-        externalTeacherName
-          ? 'External teacher assigned successfully!'
-          : `${assignments.length} teacher${assignments.length > 1 ? 's' : ''} assigned successfully!`
+      toast(
+        'success',
+        visiting ? 'Visiting teacher assigned' : `${saved} teacher${saved > 1 ? 's' : ''} assigned`,
+        `${assignCourse.code} — ${assignCourse.title}`,
       );
-      setTimeout(() => setSuccessMsg(null), 3000);
-    } catch {
-      setError('Failed to assign teacher');
+      setAssignCourse(null);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Failed to assign teacher';
+      setAssignError(saved > 0 ? `${saved} of ${targets.length} saved. ${message}` : message);
     } finally {
       setAssigning(false);
+      // Refresh even after a partial failure so the table shows what was saved.
+      if (saved > 0) await fetchData();
     }
   };
 
-  // Remove assignment
-  const handleRemove = async () => {
-    if (!removeInfo) return;
+  const handleRemove = async (offering: OfferingData, course: DBCourse) => {
+    const name = offeringTeacherName(offering);
+    const ok = await confirm({
+      title: 'Remove teacher from course?',
+      message: (
+        <>
+          <span className="font-medium text-ink">{name}</span> will no longer teach{' '}
+          <span className="font-medium text-ink">{course.code} — {course.title}</span>. Routine slots that use this
+          assignment may also be affected.
+        </>
+      ),
+      confirmLabel: 'Remove teacher',
+      tone: 'danger',
+    });
+    if (!ok) return;
     try {
-      setRemoving(true);
-      const res = await fetch(`/api/course-offerings?id=${removeInfo.offeringId}`, { method: 'DELETE' });
-
+      const res = await fetch(`/api/course-offerings?id=${encodeURIComponent(offering.id)}`, { method: 'DELETE' });
       if (!res.ok) {
         const result = await res.json().catch(() => null);
-        setError(result?.error || 'Failed to remove assignment');
+        toast('danger', 'Could not remove teacher', errorFrom(result, `Server returned ${res.status}`));
         return;
       }
-
+      toast('success', 'Teacher removed', `${name} from ${course.code}`);
       await fetchData();
-      setRemoveInfo(null);
-      setError(null);
-      setSuccessMsg('Teacher removed successfully!');
-      setTimeout(() => setSuccessMsg(null), 3000);
     } catch {
-      setError('Failed to remove assignment');
-    } finally {
-      setRemoving(false);
+      toast('danger', 'Could not remove teacher', 'The server could not be reached.');
     }
   };
 
-  // Stats
-  const unassigned = courses.filter((c) => getOfferingsForCourse(c.id).length === 0).length;
-  const totalAssignments = offerings.length;
+  const hasFilters = filterType !== 'all' || filterStatus !== 'all' || search.trim() !== '';
 
   return (
     <div className="space-y-6">
-      {/* Header */}
-      <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-bold text-gray-700 dark:text-white">Course Allocation</h1>
-          <p className="text-gray-400 dark:text-[#b1a7a6] mt-1">Assign teachers to courses</p>
-        </div>
-        <div className="flex gap-2">
-          <motion.button
-            whileHover={{ scale: 1.02 }}
-            whileTap={{ scale: 0.98 }}
-            onClick={() => setShowUpload(true)}
-            className="px-4 py-2 border border-gray-200 dark:border-[#3d4951] rounded-lg text-gray-700 dark:text-[#d3d3d3] hover:bg-[#DCC5B2]/30 dark:hover:bg-[#0b090a] transition-colors text-sm font-medium flex items-center gap-2"
-          >
-            <Upload className="w-4 h-4" />
-            Upload CSV
-          </motion.button>
-          <motion.button
-            whileHover={{ scale: 1.02 }}
-            whileTap={{ scale: 0.98 }}
-            onClick={fetchData}
-            disabled={loading}
-            className="px-4 py-2 border border-gray-200 dark:border-[#3d4951] rounded-lg text-gray-700 dark:text-[#d3d3d3] hover:bg-[#DCC5B2]/30 dark:hover:bg-[#0b090a] transition-colors text-sm font-medium disabled:opacity-50"
-          >
-            {loading ? 'Loading...' : 'Refresh'}
-          </motion.button>
-        </div>
+      <PageHeader
+        icon={BookUser}
+        title="Teacher & Course"
+        description="Assign up to two department teachers, or one visiting teacher, to each course."
+        actions={
+          <>
+            <Button variant="secondary" icon={Upload} onClick={() => setShowUpload(true)}>Upload CSV</Button>
+            <Button variant="secondary" icon={RefreshCw} onClick={fetchData} loading={loading}>Refresh</Button>
+          </>
+        }
+      />
+
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+        <StatCard label="Total courses" value={courses.length} icon={BookOpen} tone="brand" />
+        <StatCard label="Teacher assignments" value={sessionAssignments} icon={Users} tone="info" hint={`Session ${session}`} />
+        <StatCard
+          label="Courses without a teacher"
+          value={unassigned}
+          icon={CircleAlert}
+          tone={unassigned > 0 ? 'accent' : 'neutral'}
+          hint={syncMode === 'polling' ? 'List refreshes every 30 seconds' : syncMode === 'live' ? 'Live updates on' : undefined}
+        />
       </div>
 
-      {/* Real-time Connection Indicator */}
-      <div className="flex items-center gap-2 text-xs">
-        <span className={`inline-block w-2 h-2 rounded-full ${
-          realtimeStatus === 'connected' ? 'bg-green-400 animate-pulse' :
-          realtimeStatus === 'connecting' ? 'bg-yellow-400 animate-pulse' :
-          realtimeStatus === 'polling' ? 'bg-blue-400' :
-          'bg-red-400'
-        }`} />
-        <span className={`${
-          realtimeStatus === 'connected' ? 'text-green-500 dark:text-green-400' :
-          realtimeStatus === 'connecting' ? 'text-yellow-500 dark:text-yellow-400' :
-          realtimeStatus === 'polling' ? 'text-blue-500 dark:text-blue-400' :
-          'text-red-500 dark:text-red-400'
-        }`}>
-          {realtimeStatus === 'connected' ? 'Live — Real-time sync active' :
-           realtimeStatus === 'connecting' ? 'Connecting to real-time...' :
-           realtimeStatus === 'polling' ? 'Local sync — refreshes every 30 seconds' :
-           'Disconnected — changes may not sync automatically'}
-        </span>
-      </div>
-
-      {/* Success Banner */}
-      <AnimatePresence>
-        {successMsg && (
-          <motion.div
-            initial={{ opacity: 0, y: -10 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: -10 }}
-            className="px-4 py-3 rounded-lg bg-green-500/10 border border-green-500/30 flex items-center justify-between"
-          >
-            <p className="text-sm text-green-400">{successMsg}</p>
-            <button onClick={() => setSuccessMsg(null)} className="text-green-400 hover:text-green-300">
-              <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" /></svg>
-            </button>
-          </motion.div>
-        )}
-      </AnimatePresence>
-
-      {/* Error Banner */}
-      {error && (
-        <div className="px-4 py-3 rounded-lg bg-red-500/10 border border-red-500/30 flex items-center justify-between">
-          <p className="text-sm text-red-400">{error}</p>
-          <button onClick={() => setError(null)} className="text-red-400 hover:text-red-300">
-            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" /></svg>
-          </button>
-        </div>
+      {loadError && (
+        <Alert
+          tone="danger"
+          title="Assignments could not be loaded"
+          action={<Button size="sm" variant="secondary" onClick={fetchData}>Retry</Button>}
+        >
+          {loadError}
+        </Alert>
       )}
 
-      {/* Stats */}
-      <div className="grid grid-cols-3 gap-4">
-        {[
-          { label: 'Total Courses', value: courses.length, icon: '📚' },
-          { label: 'Teacher Assignments', value: totalAssignments, icon: '👨‍🏫' },
-          { label: 'Unassigned Courses', value: unassigned, icon: '⚠️', alert: unassigned > 0 },
-        ].map((stat) => (
-          <SpotlightCard
-            key={stat.label}
-            className={`rounded-xl border p-4 bg-white dark:bg-transparent ${stat.alert ? 'border-amber-400/50 dark:border-amber-400/30' : 'border-gray-200 dark:border-[#3d4951]'}`}
-            spotlightColor={stat.alert ? 'rgba(245, 158, 11, 0.15)' : 'rgba(217, 162, 153, 0.15)'}
-          >
-            <div className="flex items-center gap-3">
-              <span className="text-2xl">{stat.icon}</span>
-              <div>
-                <p className={`text-2xl font-bold ${stat.alert ? 'text-amber-500' : 'text-gray-700 dark:text-white'}`}>{stat.value}</p>
-                <p className="text-xs text-gray-400 dark:text-[#b1a7a6]">{stat.label}</p>
-              </div>
-            </div>
-          </SpotlightCard>
-        ))}
-      </div>
-
-      {/* Filters */}
-      <div className="flex flex-col sm:flex-row gap-4">
+      <div className="flex flex-col gap-3 lg:flex-row lg:items-center">
+        <SearchInput
+          value={search}
+          onChange={setSearch}
+          placeholder="Search course or teacher"
+          wrapperClassName="lg:max-w-sm"
+        />
+        <Select value={session} onChange={(e) => setSession(e.target.value)} aria-label="Session" wrapperClassName="lg:w-44">
+          {sessionOptions.map((s) => <option key={s} value={s}>Session {s}</option>)}
+        </Select>
+        <Select value={filterType} onChange={(e) => setFilterType(e.target.value)} aria-label="Filter by type" wrapperClassName="lg:w-48">
+          <option value="all">All types</option>
+          {COURSE_TYPES.map((t) => <option key={t} value={t}>{typeLabel(t)}</option>)}
+        </Select>
         <Select
-          value={filterType}
-          onChange={(e) => setFilterType(e.target.value)}
-          wrapperClassName="w-full sm:w-48"
+          value={filterStatus}
+          onChange={(e) => setFilterStatus(e.target.value as typeof filterStatus)}
+          aria-label="Filter by assignment"
+          wrapperClassName="lg:w-52"
         >
-          <option value="all">All Types</option>
-          <option value="Theory">Theory</option>
-          <option value="Lab">Lab / Sessional</option>
-          <option value="Thesis">Thesis</option>
-          <option value="Project">Project</option>
+          <option value="all">All courses</option>
+          <option value="unassigned">Without a teacher</option>
+          <option value="assigned">With a teacher</option>
         </Select>
       </div>
 
-      {/* Allocation Table */}
-      <SpotlightCard className="rounded-xl border border-gray-200 dark:border-[#3d4951] overflow-hidden bg-white dark:bg-transparent" spotlightColor="rgba(217, 162, 153, 0.2)">
-        <div className="overflow-x-auto">
-          <table className="w-full">
-            <thead className="bg-gray-50 dark:bg-[#0b090a]">
+      <TableCard
+        busy={loading}
+        footer={<span>Showing {filteredCourses.length} of {courses.length} courses, {sessionAssignments} assignments in session {session}</span>}
+      >
+        <table className="ui-table">
+          <thead>
+            <tr>
+              <th>Course</th>
+              <th>Type</th>
+              <th className="text-right">Credit</th>
+              <th className="w-[42%]">Assigned teachers</th>
+              <th className="text-right">Actions</th>
+            </tr>
+          </thead>
+          <tbody>
+            {loading && courses.length === 0 ? (
+              <TableSkeletonRows columns={5} />
+            ) : filteredCourses.length === 0 ? (
               <tr>
-                <th className="px-6 py-4 text-left text-xs font-semibold text-gray-700 dark:text-[#b1a7a6] uppercase tracking-wider">Code</th>
-                <th className="px-6 py-4 text-left text-xs font-semibold text-gray-700 dark:text-[#b1a7a6] uppercase tracking-wider">Title</th>
-                <th className="px-6 py-4 text-left text-xs font-semibold text-gray-700 dark:text-[#b1a7a6] uppercase tracking-wider">Type</th>
-                <th className="px-6 py-4 text-center text-xs font-semibold text-gray-700 dark:text-[#b1a7a6] uppercase tracking-wider">Credit</th>
-                <th className="px-6 py-4 text-left text-xs font-semibold text-gray-700 dark:text-[#b1a7a6] uppercase tracking-wider">Assigned Teachers</th>
-                <th className="px-6 py-4 text-right text-xs font-semibold text-gray-700 dark:text-[#b1a7a6] uppercase tracking-wider">Actions</th>
+                <td colSpan={5}>
+                  <EmptyState
+                    icon={BookUser}
+                    title={courses.length === 0 ? 'No courses yet' : 'No courses match these filters'}
+                    description={courses.length === 0 ? 'Add courses in Course List first.' : 'Try a different search or filter.'}
+                    action={
+                      hasFilters ? (
+                        <Button variant="secondary" onClick={() => { setSearch(''); setFilterType('all'); setFilterStatus('all'); }}>
+                          Clear filters
+                        </Button>
+                      ) : undefined
+                    }
+                  />
+                </td>
               </tr>
-            </thead>
-            <tbody className="divide-y divide-[#DCC5B2] dark:divide-[#3d4951]">
-              {loading ? (
-                <tr>
-                  <td colSpan={6} className="px-6 py-16 text-center">
-                    <div className="flex flex-col items-center gap-2">
-                      <div className="w-8 h-8 border-2 border-[#D9A299] dark:border-red-400 border-t-transparent rounded-full animate-spin" />
-                      <p className="text-gray-400 dark:text-[#b1a7a6]/70 text-sm">Loading courses & assignments...</p>
-                    </div>
-                  </td>
-                </tr>
-              ) : filteredCourses.length === 0 ? (
-                <tr>
-                  <td colSpan={6} className="px-6 py-16 text-center">
-                    <p className="text-gray-400 dark:text-[#b1a7a6]/70 text-sm">
-                      {courses.length === 0 ? 'No courses yet. Add courses from the Course Info page first.' : 'No courses match your filter'}
-                    </p>
-                  </td>
-                </tr>
-              ) : (
+            ) : (
               filteredCourses.map((course) => {
-                const courseOfferings = getOfferingsForCourse(course.id);
+                const list = offeringsByCourse.get(course.id) ?? [];
+                const full = list.length >= MAX_TEACHERS_PER_COURSE;
+                const type = course.course_type || 'Theory';
                 return (
-                <tr key={course.id} className="hover:bg-gray-50 dark:hover:bg-[#0b090a] transition-colors">
-                  <td className="px-6 py-4">
-                    <span className="font-semibold text-gray-700 dark:text-white">{course.code}</span>
-                  </td>
-                  <td className="px-6 py-4 text-gray-700 dark:text-white">{course.title}</td>
-                  <td className="px-6 py-4">
-                    <span className={`px-2.5 py-1 rounded-full text-xs font-medium ${
-                      (course.course_type || 'Theory') === 'Theory'
-                        ? 'bg-indigo-100/30 text-gray-700 border border-[#D9A299]/50 dark:bg-[#d3d3d3]/20 dark:text-[#d3d3d3] dark:border-[#d3d3d3]/30'
-                        : 'bg-[#DCC5B2]/40 text-gray-700 border border-gray-200/60 dark:bg-red-600/20 dark:text-[#e5383b] dark:border-red-400/30'
-                    }`}>
-                      {course.course_type || 'Theory'}
-                    </span>
-                  </td>
-                  <td className="px-6 py-4 text-center text-gray-400 dark:text-[#b1a7a6]">{course.credit}</td>
-                  <td className="px-6 py-4">
-                    {courseOfferings.length === 0 ? (
-                      <span className="text-xs text-amber-500 italic">No teacher assigned</span>
-                    ) : (
-                      <div className="flex flex-col gap-2">
-                        {courseOfferings.map((offering) => {
-                          const name = offering.teachers?.full_name || 'Unknown';
-                          return (
-                            <div
-                              key={offering.id}
-                              className="flex max-w-md items-center justify-between gap-3 rounded-xl border border-gray-200/70 bg-white px-3 py-2 shadow-sm transition-colors hover:border-[#D9A299]/70 hover:bg-[#FFF7ED] dark:border-[#3d4951]/60 dark:bg-white/[0.02] dark:hover:border-red-400/40 dark:hover:bg-red-950/10"
-                            >
-                              <div className="flex min-w-0 items-center gap-2">
-                                <div className="w-7 h-7 rounded-full bg-indigo-100/30 dark:bg-red-600/30 border border-[#D9A299]/50 dark:border-red-400/40 flex items-center justify-center text-xs font-semibold text-gray-700 dark:text-white flex-shrink-0">
-                                  {name.charAt(0)}
-                                </div>
-                                <span className="truncate text-sm text-gray-700 dark:text-[#d3d3d3]">{name}</span>
-                              </div>
-                              <button
-                                onClick={() => setRemoveInfo({
-                                  offeringId: offering.id,
-                                  teacherName: name,
-                                  courseCode: course.code,
-                                  courseTitle: course.title,
-                                })}
-                                className="inline-flex h-7 w-7 flex-shrink-0 items-center justify-center rounded-lg border border-red-200 bg-red-50 text-red-500 transition-colors hover:bg-red-100 hover:text-red-600 dark:border-red-500/20 dark:bg-red-500/10 dark:text-red-300 dark:hover:bg-red-500/20"
-                                title="Remove teacher"
-                                aria-label={`Remove ${name}`}
+                  <tr key={course.id}>
+                    <td>
+                      <p className="whitespace-nowrap font-semibold tabular-nums">{course.code}</p>
+                      <p className="mt-0.5 text-[13px] text-ink-muted">{course.title}</p>
+                    </td>
+                    <td><Badge tone={TYPE_TONE[type] ?? 'neutral'}>{typeLabel(type)}</Badge></td>
+                    <td className="text-right tabular-nums">{course.credit}</td>
+                    <td>
+                      {list.length === 0 ? (
+                        <Badge tone="warning" icon={CircleAlert}>No teacher assigned</Badge>
+                      ) : (
+                        <ul className="space-y-1.5">
+                          {list.map((offering) => {
+                            const name = offeringTeacherName(offering);
+                            const visiting = !offering.teachers || offering.teachers.department === 'External';
+                            return (
+                              <li
+                                key={offering.id}
+                                className="flex max-w-lg items-center gap-2.5 rounded-lg border border-line bg-surface px-2.5 py-1.5"
                               >
-                                <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
-                                </svg>
-                              </button>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    )}
-                  </td>
-                  <td className="px-6 py-4">
-                    <div className="flex items-center justify-end">
-                      <motion.button
-                        whileHover={{ scale: 1.05 }}
-                        whileTap={{ scale: 0.95 }}
-                        onClick={() => setAssignCourse(course)}
-                        disabled={courseOfferings.length >= 2}
-                        className={`px-3 py-1.5 text-xs font-medium rounded-lg transition-all ${
-                          courseOfferings.length >= 2
-                            ? 'bg-gray-200 text-gray-400 border border-gray-300 cursor-not-allowed dark:bg-[#0b090a] dark:text-[#b1a7a6]/50 dark:border-[#3d4951]/50'
-                            : 'bg-indigo-100/20 text-gray-700 border border-[#D9A299]/40 hover:bg-indigo-100/30 dark:bg-red-600/20 dark:text-[#e5383b] dark:border-red-400/30 dark:hover:bg-red-600/30'
-                        }`}
-                        title={courseOfferings.length >= 2 ? 'Maximum 2 teachers per course' : 'Assign teacher'}
+                                <Avatar name={name} size="sm" />
+                                <div className="min-w-0 flex-1">
+                                  <p className="truncate text-sm font-medium">{name}</p>
+                                  <div className="mt-0.5 flex flex-wrap gap-1">
+                                    {visiting && <Badge tone="accent">Visiting{offering.external_teacher_department ? `, ${offering.external_teacher_department}` : ''}</Badge>}
+                                    {offering.term && <Badge>Term {offering.term}</Badge>}
+                                    {offering.session && <Badge>Session {offering.session}</Badge>}
+                                    {offering.section && <Badge>Section {offering.section}</Badge>}
+                                  </div>
+                                </div>
+                                <IconButton
+                                  label={`Remove ${name} from ${course.code}`}
+                                  icon={X}
+                                  variant="danger-ghost"
+                                  onClick={() => handleRemove(offering, course)}
+                                />
+                              </li>
+                            );
+                          })}
+                        </ul>
+                      )}
+                    </td>
+                    <td className="text-right">
+                      <Button
+                        size="sm"
+                        variant={list.length === 0 ? 'primary' : 'secondary'}
+                        icon={UserPlus}
+                        onClick={() => openAssign(course)}
+                        disabled={full}
+                        title={full ? `A course can have at most ${MAX_TEACHERS_PER_COURSE} teachers` : undefined}
                       >
-                        {courseOfferings.length >= 2 ? 'Max Reached' : '+ Assign'}
-                      </motion.button>
-                    </div>
-                  </td>
-                </tr>
+                        {full ? 'Full' : 'Assign'}
+                      </Button>
+                    </td>
+                  </tr>
                 );
               })
-              )}
-            </tbody>
-          </table>
-        </div>
+            )}
+          </tbody>
+        </table>
+      </TableCard>
 
-        {/* Footer */}
-        <div className="px-6 py-3 border-t border-gray-200 dark:border-[#3d4951] bg-gray-50/50 dark:bg-white/[0.02]">
-          <p className="text-xs text-gray-400 dark:text-[#b1a7a6]/70">
-            Showing {filteredCourses.length} of {courses.length} courses  •  {totalAssignments} total assignments
-          </p>
-        </div>
-      </SpotlightCard>
+      <AssignTeacherModal
+        course={assignCourse}
+        session={session}
+        allTeachers={teachers}
+        existingAssignments={assignCourse ? (offeringsByCourse.get(assignCourse.id) ?? []).map((o) => o.teacher_user_id) : []}
+        onClose={() => setAssignCourse(null)}
+        onAssign={handleAssign}
+        assigning={assigning}
+        serverError={assignError}
+      />
 
-      {/* Assign Teacher Modal */}
-      <AnimatePresence>
-        {assignCourse && (
-          <AssignTeacherModal
-            course={assignCourse}
-            allTeachers={teachers}
-            existingAssignments={getAssignedTeacherIds(assignCourse.id)}
-            onClose={() => setAssignCourse(null)}
-            onAssign={handleAssign}
-            assigning={assigning}
-          />
-        )}
-      </AnimatePresence>
-
-      {/* Remove Teacher Confirmation */}
-      <AnimatePresence>
-        {removeInfo && (
-          <RemoveTeacherModal
-            teacherName={removeInfo.teacherName}
-            courseCode={removeInfo.courseCode}
-            courseTitle={removeInfo.courseTitle}
-            onClose={() => setRemoveInfo(null)}
-            onConfirm={handleRemove}
-            removing={removing}
-          />
-        )}
-      </AnimatePresence>
-
-      {/* Bulk Upload Modal */}
       <FileUploadModal
         show={showUpload}
         onClose={() => setShowUpload(false)}

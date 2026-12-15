@@ -6,9 +6,10 @@
 // Right (32%): Time-aware live room schedule
 //   - Current period - all rooms active NOW
 //   - Next 2 upcoming periods, auto-slides every 20 s
-// No auth required. Revalidates the canonical snapshot every 60 s.
+// No auth required. Content refreshes every 4 s; schedule every 60 s.
 // ==========================================
 
+import { MediaEvent } from '../../../shared/tv-display/MediaEvent';
 import { fetchTvSnapshotForTarget, DEFAULT_LAYOUT } from '@/services/tvDisplayService';
 import { routineDisplaySlotToDb } from '@/lib/tvRoutineAdapter';
 import {
@@ -22,6 +23,7 @@ import {
   getZonedDateKey,
   getZonedMinutes,
   mergeTvSnapshots,
+  type TvSnapshotV2,
 } from '../../../shared/tv-display/domain';
 import type { CmsTvAnnouncement, CmsTvEvent, CmsTvTicker } from '@/types/cms';
 import type { DBRoutineSlotWithDetails } from '@/types/database';
@@ -49,6 +51,11 @@ const C = {
 } as const;
 
 const POLL_MS = 60_000;
+const CONTENT_POLL_MS = 4_000;
+
+function isVideoMediaUrl(url: string | null | undefined): boolean {
+  return Boolean(url && /\.(mp4|webm)(?:[?#]|$)/i.test(url));
+}
 
 // - Routine helpers -
 
@@ -93,7 +100,7 @@ export default function TvDisplayPublicPage() {
   const [eventPage, setEventPage] = useState(0);
   const [tickerIndex, setTickerIndex] = useState(0);
   const [upcomingIdx, setUpcomingIdx] = useState(0); // which upcoming period is shown (0 or 1)
-  const autoRotateRef = useRef<NodeJS.Timeout | null>(null);
+  const snapshotRef = useRef<TvSnapshotV2 | null>(null);
   
   // Safe Client-side URL param parsing
   const [target, setTarget] = useState<string>('all');
@@ -117,16 +124,15 @@ export default function TvDisplayPublicPage() {
   const breakingHeight = parseInt(settings[`breaking_height_${target}`] || settings.breaking_height_all || String(DEFAULT_LAYOUT.breaking_height), 10);
 
   // -- Fetch all data --
-  const fetchData = useCallback(async () => {
+  const fetchData = useCallback(async (sections?: Array<'announcements' | 'ticker' | 'events' | 'settings' | 'device'>) => {
     try {
       // Pass today's date so the API returns routine_slots valid today
       // (both permanent routines and date-scoped CR bookings)
       const todayStr = getZonedDateKey(new Date(), TV_DISPLAY_TIME_ZONE);
-      const freshSnapshot = await fetchTvSnapshotForTarget(target);
-      const previous = freshSnapshot.errors
-        ? await loadTvSnapshotFromWebCache(target).catch(() => null)
-        : null;
-      const snapshot = mergeTvSnapshots(previous?.snapshot ?? null, freshSnapshot);
+      const freshSnapshot = await fetchTvSnapshotForTarget(target, sections);
+      const previous = snapshotRef.current ? null : await loadTvSnapshotFromWebCache(target).catch(() => null);
+      const snapshot = mergeTvSnapshots(snapshotRef.current ?? previous?.snapshot ?? null, freshSnapshot);
+      snapshotRef.current = snapshot;
       const content = snapshot.content;
       const tvData = {
         announcements: (content?.announcements ?? []) as CmsTvAnnouncement[],
@@ -147,6 +153,7 @@ export default function TvDisplayPublicPage() {
       console.error('TV Display fetch error:', err);
       const cached = await loadTvSnapshotFromWebCache(target).catch(() => null);
       if (cached) {
+        snapshotRef.current = cached.snapshot;
         const todayStr = getZonedDateKey(new Date(), TV_DISPLAY_TIME_ZONE);
         const content = cached.snapshot.content;
         setAnnouncements((content?.announcements ?? []) as CmsTvAnnouncement[]);
@@ -164,9 +171,11 @@ export default function TvDisplayPublicPage() {
   }, [target]);
 
   useEffect(() => {
+    snapshotRef.current = null;
     fetchData();
-    const interval = setInterval(fetchData, POLL_MS);
-    return () => clearInterval(interval);
+    const interval = setInterval(() => { void fetchData(); }, POLL_MS);
+    const contentInterval = setInterval(() => { void fetchData(['announcements', 'ticker', 'events', 'settings', 'device']); }, CONTENT_POLL_MS);
+    return () => { clearInterval(interval); clearInterval(contentInterval); };
   }, [fetchData]);
 
   // Clock tick every second
@@ -191,13 +200,13 @@ export default function TvDisplayPublicPage() {
   }, [tickerIndex, ticker.length]);
 
   // Auto-rotate event carousel
+  const eventCount = events.length;
+  const currentEventIsVideo = isVideoMediaUrl(events[eventPage]?.image_url);
   useEffect(() => {
-    if (events.length <= 1) return;
-    if (autoRotateRef.current) clearInterval(autoRotateRef.current);
-    const maxPage = events.length - 1;
-    autoRotateRef.current = setInterval(() => setEventPage(prev => (prev >= maxPage ? 0 : prev + 1)), eventRotationSec * 1000);
-    return () => { if (autoRotateRef.current) clearInterval(autoRotateRef.current); };
-  }, [events.length, eventRotationSec]);
+    if (eventCount <= 1 || currentEventIsVideo) return;
+    const timer = setTimeout(() => setEventPage(prev => (prev + 1) % eventCount), eventRotationSec * 1000);
+    return () => clearTimeout(timer);
+  }, [eventCount, currentEventIsVideo, eventPage, eventRotationSec]);
 
   // Slide between upcoming periods every 20 s
   useEffect(() => {
@@ -306,13 +315,6 @@ export default function TvDisplayPublicPage() {
             </h2>
             {events.length > 1 && (
               <div className="flex items-center gap-2">
-                <div className="flex gap-1">
-                  {events.map((_, i) => (
-                    <button key={i} onClick={() => setEventPage(i)}
-                      className="w-1.5 h-1.5 rounded-full transition-all"
-                      style={{ background: i === eventPage ? C.gold : C.textDim }} />
-                  ))}
-                </div>
                 <button onClick={prevEvents} className="p-1 rounded" style={{ background: 'rgba(255,255,255,0.07)' }}>
                   <ChevronLeft className="w-4 h-4" style={{ color: C.textMuted }} />
                 </button>
@@ -332,7 +334,7 @@ export default function TvDisplayPublicPage() {
                   exit={{ opacity: 0, scale: 1.02 }}
                   transition={{ duration: 0.4 }}
                   className="h-full">
-                  <EventCard event={currentEvent} />
+                  <EventCard event={currentEvent} loopVideo={events.length === 1} onVideoEnded={() => setEventPage(prev => (prev + 1) % events.length)} />
                 </motion.div>
               ) : (
                 <div className="h-full flex items-center justify-center rounded-2xl"
@@ -403,11 +405,11 @@ export default function TvDisplayPublicPage() {
                       {slot.room_number}
                     </span>
                     <span className="font-bold text-white truncate text-sm">
-                      {slot.course_offerings?.courses?.code || '-'}
+                      {slot.course_offerings?.courses?.code || '-'}{slot.class_label ? ` (${slot.class_label})` : ''}
                     </span>
                     <span className="flex-shrink-0 text-[11px] ml-auto text-right truncate"
                       style={{ color: 'rgba(255,255,255,0.7)', maxWidth: '7rem' }}>
-                      {slot.course_offerings?.teachers?.full_name || ''}
+                      {slot.slot_kind === 'supervisor' ? 'Meet your personal supervisor' : slot.course_offerings?.teachers?.full_name || ''}
                     </span>
                   </div>
                 ))
@@ -477,11 +479,11 @@ export default function TvDisplayPublicPage() {
                             {slot.room_number}
                           </span>
                           <span className="text-xs font-bold text-white truncate">
-                            {slot.course_offerings?.courses?.code || '-'}
+                            {slot.course_offerings?.courses?.code || '-'}{slot.class_label ? ` (${slot.class_label})` : ''}
                           </span>
                           <span className="flex-shrink-0 text-[10px] ml-auto text-right truncate"
                             style={{ color: C.textMuted, maxWidth: '6rem' }}>
-                            {slot.course_offerings?.teachers?.full_name || ''}
+                            {slot.slot_kind === 'supervisor' ? 'Meet your personal supervisor' : slot.course_offerings?.teachers?.full_name || ''}
                           </span>
                         </div>
                       ))}
@@ -603,15 +605,20 @@ export default function TvDisplayPublicPage() {
 // - Title/content floats as glass panel at BOTTOM
 // ==============================================
 
-function EventCard({ event }: { event: CmsTvEvent }) {
+function EventCard({ event, loopVideo, onVideoEnded }: { event: CmsTvEvent; loopVideo: boolean; onVideoEnded: () => void }) {
   const hasImage = Boolean(event.image_url);
+  const isVideo = isVideoMediaUrl(event.image_url);
+
+  if (hasImage) return <MediaEvent event={event} video={isVideo} loopVideo={loopVideo} onVideoEnded={onVideoEnded} />;
 
   return (
     <div className="h-full relative overflow-hidden rounded-2xl">
 
       {/* Full-card image OR gradient background */}
       {hasImage ? (
-        <Image src={event.image_url!} alt={event.title} fill className="object-cover" unoptimized priority />
+        isVideo
+          ? <video src={event.image_url!} autoPlay muted playsInline loop={loopVideo} onEnded={onVideoEnded} onError={() => { if (!loopVideo) onVideoEnded(); }} className="absolute inset-0 h-full w-full object-contain" />
+          : <Image src={event.image_url!} alt={event.title} fill className="object-cover" unoptimized priority />
       ) : (
         <div className="absolute inset-0"
           style={{ background: 'linear-gradient(140deg, #002820 0%, #004d40 35%, #006654 55%, #0c2340 100%)' }} />

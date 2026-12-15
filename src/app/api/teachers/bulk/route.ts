@@ -7,15 +7,18 @@
 
 import { NextRequest } from 'next/server';
 import { badRequest, guardSupabase, internalError } from '@/lib/apiResponse';
-import { hashPassword, generateTeacherPassword } from '@/lib/passwordUtils';
+import { randomBytes } from 'crypto';
+import { hashPassword } from '@/lib/passwordUtils';
 import { requireServerSession } from '@/lib/serverAuth';
+import { PHOTO_URL_REGEX } from '@/lib/validators';
 import { getSupabaseAdmin, isSupabaseAdminConfigured } from '@/lib/supabaseAdmin';
 
 interface BulkTeacherItem {
   full_name: string;
-  email: string;
-  phone?: string;
-  designation?: string;
+  short_code: string;
+  phone: string;
+  designation: string;
+  photo_url?: string;
 }
 
 const VALID_DESIGNATIONS = ['PROFESSOR', 'ASSOCIATE_PROFESSOR', 'ASSISTANT_PROFESSOR', 'LECTURER'];
@@ -40,70 +43,66 @@ export async function POST(request: NextRequest) {
     const errors: string[] = [];
     let skipped = 0;
 
-    // Validate & normalize
-    type ValidTeacher = BulkTeacherItem & { _email: string };
-    const validItems: ValidTeacher[] = [];
-
+    const validItems: BulkTeacherItem[] = [];
+    const codesInFile = new Set<string>();
     for (const item of items) {
-      if (!item.full_name || !item.email) {
-        errors.push(`Skipping: missing name or email`);
+      const full_name = String(item.full_name ?? '').trim();
+      const short_code = String(item.short_code ?? '').trim().toUpperCase();
+      const designation = String(item.designation ?? '').trim().toUpperCase();
+      const phone = String(item.phone ?? '').trim();
+      const photo_url = String(item.photo_url ?? '').trim();
+      if (!full_name || !phone || !/^[A-Z0-9]{1,12}$/.test(short_code) || !VALID_DESIGNATIONS.includes(designation)) {
+        errors.push(`Skipped ${full_name || short_code || 'row'}: name, short code, designation and contact are required.`);
         skipped++;
         continue;
       }
-      const email = item.email.toLowerCase().trim();
-      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-        errors.push(`Skipping "${item.full_name}": invalid email "${email}"`);
+      if (codesInFile.has(short_code)) {
+        errors.push(`Skipped duplicate short code ${short_code} in this CSV.`);
         skipped++;
         continue;
       }
-      validItems.push({ ...item, _email: email });
+      if (photo_url && !PHOTO_URL_REGEX.test(photo_url)) {
+        errors.push(`Skipped ${short_code}: Photo URL must be an http(s) link.`);
+        skipped++;
+        continue;
+      }
+      codesInFile.add(short_code);
+      validItems.push({ full_name, short_code, designation, phone, photo_url: photo_url || undefined });
     }
+    if (validItems.length === 0) return Response.json({ inserted: 0, skipped, errors });
 
-    if (validItems.length === 0) {
-      return Response.json({ inserted: 0, skipped, errors, created: { passwords: [] } });
+    const { data: existingTeachers, error: lookupError } = await db.from('teachers')
+      .select('teacher_uid').in('teacher_uid', validItems.map(item => item.short_code));
+    if (lookupError) throw lookupError;
+    const existingCodes = new Set((existingTeachers ?? []).map(row => row.teacher_uid));
+    // An existing teacher is not re-created, but a Photo URL in the CSV still updates their photo.
+    let updated = 0;
+    for (const item of validItems.filter(row => existingCodes.has(row.short_code) && row.photo_url)) {
+      const { error } = await db.from('teachers').update({ photo_url: item.photo_url }).eq('teacher_uid', item.short_code);
+      if (error) errors.push(`Photo for ${item.short_code} was not saved: ${error.message}`);
+      else updated++;
     }
-
-    // Batch lookup: fetch all existing emails in one query
-    const emails = [...new Set(validItems.map(v => v._email))];
-    const { data: existingProfiles } = await db
-      .from('profiles')
-      .select('email')
-      .in('email', emails);
-
-    const existingSet = new Set((existingProfiles || []).map(p => p.email));
-
-    // Filter to new teachers only
     const newTeachers = validItems.filter(item => {
-      if (existingSet.has(item._email)) {
-        skipped++;
-        return false;
-      }
-      existingSet.add(item._email);
-      return true;
+      if (!existingCodes.has(item.short_code)) return true;
+      if (item.photo_url) return false;
+      skipped++;
+      errors.push(`Skipped ${item.short_code}: a teacher with this short code already exists.`);
+      return false;
     });
+    if (newTeachers.length === 0) return Response.json({ inserted: 0, updated, skipped, errors });
 
-    if (newTeachers.length === 0) {
-      return Response.json({ inserted: 0, skipped, errors, created: { passwords: [] } });
-    }
-
-    // Generate passwords + hash in parallel
-    const prepared = await Promise.all(
-      newTeachers.map(async (item) => {
-        const userId = crypto.randomUUID();
-        const plainPassword = generateTeacherPassword();
-        const passwordHash = await hashPassword(plainPassword);
-        const designation = VALID_DESIGNATIONS.includes(item.designation || '')
-          ? item.designation!
-          : 'LECTURER';
-        return { userId, plainPassword, passwordHash, designation, item };
-      }),
-    );
+    // The schema needs a profile row, but CSV teachers get no usable password.
+    const prepared = await Promise.all(newTeachers.map(async item => ({
+      userId: crypto.randomUUID(),
+      passwordHash: await hashPassword(randomBytes(32).toString('hex')),
+      item,
+    })));
 
     // Batch insert profiles
     const profileRows = prepared.map(p => ({
       user_id: p.userId,
       role: 'TEACHER',
-      email: p.item._email,
+      email: `csv-${p.item.short_code.toLowerCase()}@teacher.local`,
       password_hash: p.passwordHash,
       is_active: true,
     }));
@@ -111,15 +110,18 @@ export async function POST(request: NextRequest) {
     const { error: profileError } = await db.from('profiles').insert(profileRows);
     if (profileError) {
       errors.push(`Profile batch insert failed: ${profileError.message}`);
-      return Response.json({ inserted: 0, skipped, errors, created: { passwords: [] } });
+      return Response.json({ inserted: 0, skipped, errors });
     }
 
     // Batch insert teacher records
     const teacherRows = prepared.map(p => ({
       user_id: p.userId,
+      teacher_uid: p.item.short_code,
       full_name: p.item.full_name.trim(),
-      phone: p.item.phone || '',
-      designation: p.designation,
+      phone: p.item.phone,
+      designation: p.item.designation,
+      department: 'CSE',
+      photo_url: p.item.photo_url ?? null,
     }));
 
     const { error: teacherError } = await db.from('teachers').insert(teacherRows);
@@ -128,20 +130,14 @@ export async function POST(request: NextRequest) {
       // Rollback profiles
       const userIds = prepared.map(p => p.userId);
       await db.from('profiles').delete().in('user_id', userIds);
-      return Response.json({ inserted: 0, skipped, errors, created: { passwords: [] } });
+      return Response.json({ inserted: 0, updated, skipped, errors });
     }
-
-    const generatedPasswords = prepared.map(
-      p => `${p.item.full_name.trim()} (${p.item._email}): ${p.plainPassword}`,
-    );
 
     return Response.json({
       inserted: prepared.length,
+      updated,
       skipped,
       errors,
-      created: {
-        passwords: generatedPasswords,
-      },
     });
   } catch (error: unknown) {
     return internalError(error instanceof Error ? error.message : 'Bulk import failed');

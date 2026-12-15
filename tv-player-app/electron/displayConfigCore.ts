@@ -36,7 +36,7 @@ export function createDefaultDisplayConfig(): DisplayConfigV2 {
     assignments: {},
     activeTargets: ['TV1', 'TV2'],
     preventDisplaySleep: true,
-    launchAtLogin: false,
+    launchAtLogin: true,
   };
 }
 

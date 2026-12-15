@@ -1,19 +1,10 @@
 'use client';
 
-import LightRays from '@/components/ui/LightRays';
-import PillButton from '@/components/ui/PillButton';
-import SpotlightCard from '@/components/ui/SpotlightCard';
+import { Button, IconButton } from '@/components/ui/Button';
+import { Alert } from '@/components/ui/Feedback';
+import { Input } from '@/components/ui/Form';
 import { useAuth } from '@/contexts/AuthContext';
-import { AnimatePresence, motion } from 'framer-motion';
-import {
-    ArrowRight,
-    Eye,
-    EyeOff,
-    Lock,
-    Mail,
-    Sparkles
-} from 'lucide-react';
-import Link from 'next/link';
+import { Eye, EyeOff, Lock, LogIn, Mail } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import React, { useEffect, useState } from 'react';
 
@@ -44,156 +35,63 @@ export default function SignInPage() {
     setIsLoading(false);
   };
 
-  const containerVariants = {
-    hidden: { opacity: 0 },
-    visible: {
-      opacity: 1,
-      transition: { staggerChildren: 0.1 }
-    }
-  };
-
-  const itemVariants = {
-    hidden: { y: 20, opacity: 0 },
-    visible: { y: 0, opacity: 1, transition: { duration: 0.5 } }
-  };
-
   return (
-    <div className="min-h-screen bg-white dark:bg-[#1a1210] flex items-center justify-center relative overflow-hidden px-4">
-      {/* Light Rays Background */}
-      <div className="absolute inset-0 z-0">
-        <LightRays
-          raysOrigin="top-left"
-          raysColor="#8B6914"
-          raysSpeed={0.5}
-          lightSpread={0.8}
-          rayLength={3}
-          followMouse={true}
-          mouseInfluence={0.1}
-          pulsating={true}
-        />
-      </div>
+    <main className="flex min-h-screen items-center justify-center bg-canvas px-4 py-10">
+      <div className="w-full max-w-sm">
+        <div className="mb-8 flex flex-col items-center text-center">
+          <span className="flex h-20 w-20 items-center justify-center rounded-2xl border border-line bg-surface p-2.5 shadow-card">
+            <img src="/kuet-logo.png" alt="KUET" className="h-full w-full object-contain" />
+          </span>
+          <h1 className="mt-5 text-xl font-semibold text-ink">KUET CSE Interface</h1>
+          <p className="mt-1 text-sm text-ink-muted">Department of Computer Science &amp; Engineering</p>
+        </div>
 
-      {/* Gradient overlays */}
-      <div className="absolute inset-0 bg-gradient-to-br from-[#FAF7F3]/80 via-transparent to-[#FAF7F3]/80 dark:from-[#1a1210]/80 dark:via-transparent dark:to-[#1a1210]/80 z-[1]" />
+        <div className="rounded-xl border border-line bg-surface p-6 shadow-card">
+          <h2 className="text-[15px] font-semibold text-ink">Sign in</h2>
+          <p className="mt-0.5 text-sm text-ink-muted">Use your department account.</p>
 
-      {/* Content */}
-      <motion.div 
-        variants={containerVariants}
-        initial="hidden"
-        animate="visible"
-        className="relative z-10 w-full max-w-md"
-      >
-        {/* Logo */}
-        <motion.div 
-          variants={itemVariants}
-          className="text-center mb-8"
-        >
-          <Link href="/" className="inline-flex items-center gap-3 group">
-            <motion.div 
-              whileHover={{ rotate: 360 }}
-              transition={{ duration: 0.5 }}
-              className="w-14 h-14 rounded-2xl bg-[#5D4037] flex items-center justify-center shadow-lg shadow-[#5D4037]/30"
-            >
-              <img src="/kuet-logo.png" alt="KUET" className="w-7 h-7 object-contain" />
-            </motion.div>
-            <div className="text-left">
-              <h1 className="text-2xl font-bold text-[#3E2723] dark:text-white">KUET CSE</h1>
-              <p className="text-xs text-[#795548] dark:text-[#D7CCC8]">Automation Portal</p>
-            </div>
-          </Link>
-        </motion.div>
-
-        {/* Sign In Card */}
-        <motion.div variants={itemVariants}>
-          <SpotlightCard className="p-8 bg-white dark:bg-transparent" spotlightColor="rgba(141, 110, 80, 0.25)">
-            <div className="text-center mb-8">
-              <h2 className="text-2xl font-bold text-[#3E2723] dark:text-white mb-2">Welcome Back</h2>
-              <p className="text-[#795548] dark:text-[#D7CCC8] text-sm">Sign in to access your portal</p>
-            </div>
-
-            <form onSubmit={handleSubmit} className="space-y-5">
-              {/* Email Input */}
-              <div className="space-y-2">
-                <label className="text-sm text-[#3E2723] dark:text-[#EFEBE9] font-medium">Email</label>
-                <div className="relative">
-                  <Mail className="absolute left-4 top-1/2 -translate-y-1/2 w-5 h-5 text-[#8D6E50] dark:text-[#A1887F]" />
-                  <input
-                    type="email"
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    placeholder="Enter your email"
-                    className="w-full pl-12 pr-4 py-3.5 bg-[#FAF7F3] dark:bg-[#1a1210] border border-[#D7CCC8] dark:border-[#5D4037] rounded-xl text-[#3E2723] dark:text-white placeholder:text-[#A1887F] dark:placeholder:text-white/30 focus:outline-none focus:border-[#8D6E50] dark:focus:border-[#A1887F] focus:ring-1 focus:ring-[#8D6E50]/40 dark:focus:ring-[#A1887F]/40 transition-all"
-                    required
-                  />
-                </div>
-              </div>
-
-              {/* Password Input */}
-              <div className="space-y-2">
-                <label className="text-sm text-[#3E2723] dark:text-[#EFEBE9] font-medium">Password</label>
-                <div className="relative">
-                  <Lock className="absolute left-4 top-1/2 -translate-y-1/2 w-5 h-5 text-[#8D6E50] dark:text-[#A1887F]" />
-                  <input
-                    type={showPassword ? 'text' : 'password'}
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    placeholder="Enter your password"
-                    className="w-full pl-12 pr-12 py-3.5 bg-[#FAF7F3] dark:bg-[#1a1210] border border-[#D7CCC8] dark:border-[#5D4037] rounded-xl text-[#3E2723] dark:text-white placeholder:text-[#A1887F] dark:placeholder:text-white/30 focus:outline-none focus:border-[#8D6E50] dark:focus:border-[#A1887F] focus:ring-1 focus:ring-[#8D6E50]/40 dark:focus:ring-[#A1887F]/40 transition-all"
-                    required
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowPassword(!showPassword)}
-                    className="absolute right-4 top-1/2 -translate-y-1/2 text-[#A1887F] hover:text-[#5D4037] dark:hover:text-[#D7CCC8] transition-colors"
-                  >
-                    {showPassword ? <EyeOff className="w-5 h-5" /> : <Eye className="w-5 h-5" />}
-                  </button>
-                </div>
-              </div>
-
-              {/* Error Message */}
-              <AnimatePresence>
-                {error && (
-                  <motion.div
-                    initial={{ opacity: 0, y: -10 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    exit={{ opacity: 0, y: -10 }}
-                    className="p-3 rounded-xl bg-red-500/10 border border-red-500/30 text-red-400 text-sm text-center"
-                  >
-                    {error}
-                  </motion.div>
-                )}
-              </AnimatePresence>
-
-              {/* Submit Button */}
-              <PillButton
-                type="submit"
-                variant="primary"
-                size="lg"
+          <form onSubmit={handleSubmit} className="mt-5 space-y-4" noValidate>
+            {error && <Alert tone="danger">{error}</Alert>}
+            <Input
+              label="Email"
+              type="email"
+              icon={Mail}
+              autoComplete="username"
+              placeholder="name@cse.kuet.ac.bd"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              required
+              disabled={isLoading}
+            />
+            <div className="relative">
+              <Input
+                label="Password"
+                type={showPassword ? 'text' : 'password'}
+                icon={Lock}
+                autoComplete="current-password"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                className="pr-10"
+                required
                 disabled={isLoading}
-                className="w-full !bg-[#5D4037]/80 hover:!bg-[#5D4037] !border-[#8D6E50]/50"
-                icon={isLoading ? (
-                  <motion.div
-                    animate={{ rotate: 360 }}
-                    transition={{ duration: 1, repeat: Infinity, ease: 'linear' }}
-                  >
-                    <Sparkles className="w-5 h-5" />
-                  </motion.div>
-                ) : (
-                  <ArrowRight className="w-5 h-5" />
-                )}
-                iconPosition="right"
-              >
-                {isLoading ? 'Signing In...' : 'Sign In'}
-              </PillButton>
-            </form>
+              />
+              <IconButton
+                label={showPassword ? 'Hide password' : 'Show password'}
+                icon={showPassword ? EyeOff : Eye}
+                onClick={() => setShowPassword((v) => !v)}
+                className="absolute bottom-0.5 right-0.5"
+              />
+            </div>
+            <Button type="submit" size="lg" icon={LogIn} loading={isLoading} className="w-full" disabled={!email || !password}>
+              Sign in
+            </Button>
+          </form>
+        </div>
 
-            <p className="text-center text-[#795548] dark:text-[#D7CCC8] text-sm mt-6">
-              Accounts are managed by the department office.
-            </p>
-          </SpotlightCard>
-        </motion.div>
-      </motion.div>
-    </div>
+        <p className="mt-6 text-center text-xs text-ink-subtle">
+          On the department PC the dashboard opens automatically; this page is only needed elsewhere.
+        </p>
+      </div>
+    </main>
   );
 }

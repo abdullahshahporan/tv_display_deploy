@@ -2,8 +2,11 @@ import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
   output: 'standalone',
+  // Keep the standalone server at its expected path even inside another workspace.
+  outputFileTracingRoot: process.cwd(),
+  turbopack: { root: process.cwd() },
   outputFileTracingExcludes: {
-    '/*': ['./desktop-host/**/*', './tv-player-app/**/*', './.git/**/*'],
+    '/*': ['./desktop-host/**/*', './tv-player-app/**/*', './.git/**/*', './.cleanup-backup/**/*', './scratch/**/*'],
   },
   compress: true,
   reactStrictMode: true,

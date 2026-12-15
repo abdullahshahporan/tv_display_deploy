@@ -10,8 +10,14 @@ import type { DBRoutineSlotWithDetails } from '@/types/database';
 // ── Input Types ────────────────────────────────────────
 
 export interface AddRoutineSlotInput {
-  offering_id: string;
-  room_number: string;
+  offering_id?: string;
+  offering_ids?: string[];
+  course_id?: string;
+  term?: string;
+  session?: string;
+  room_number: string | null;
+  class_label?: string;
+  slot_kind?: 'class' | 'supervisor';
   day_of_week: number;
   start_time: string;
   end_time: string;
@@ -29,6 +35,7 @@ export async function getRoutineSlots(
   session?: string,
   section?: string,
   date?: string,
+  options?: { strict?: boolean },
 ): Promise<DBRoutineSlotWithDetails[]> {
   const params: Record<string, string> = {};
   if (term) params.term = term;
@@ -36,7 +43,7 @@ export async function getRoutineSlots(
   if (section) params.section = section;
   if (date) params.date = date;
 
-  return apiClient.getList<DBRoutineSlotWithDetails>(ENDPOINT, params);
+  return apiClient.getList<DBRoutineSlotWithDetails>(ENDPOINT, params, options);
 }
 
 export async function addRoutineSlot(input: AddRoutineSlotInput): Promise<RoutineSlotResponse> {

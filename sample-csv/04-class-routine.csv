@@ -1,0 +1,7 @@
+Day,Start Time,End Time,Course Code,Course Title,Course Type,Class Label,Slot Type,Teacher Short Code,Room,Term,Session,Section
+Sunday,08:00,08:50,CSE 1197,CSV Demo Computing,Theory,,Class,CSVMAH/CSVSM,CSV 101,1-1,2025-2026,A
+Monday,08:50,09:40,CSE 1197,CSV Demo Computing,Theory,,Class,VISIT1,CSV 101,1-1,2025-2026,A
+Tuesday,14:30,17:00,CSE 1198,CSV Demo Computing Lab,Lab,,Class,CSVMAN/CSVMH,CSV Lab 1,1-1,2025-2026,A
+Wednesday,14:30,17:00,CSE 1198,CSV Demo Computing Lab,Lab,A1/A2,Class,CSVMAN/CSVMH,CSV Lab 1,1-1,2025-2026,A
+Wednesday,14:30,17:00,CSE 1199,CSV Parallel Lab,Lab,A2/A1,Class,CSVSM,CSV Lab 2,1-1,2025-2026,A
+Thursday,14:30,17:00,CSE 4000,Project Supervision,Project,,Supervisor,,,4-1,2025-2026,A

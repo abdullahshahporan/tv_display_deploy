@@ -6,6 +6,7 @@ import {
   isTvSnapshotV2,
   type TvSnapshotSection,
   type TvSnapshotV2,
+  sortByPriority,
 } from '../../../shared/tv-display/domain';
 
 // CMS Supabase — TV content, announcements, events, devices
@@ -64,16 +65,32 @@ export async function fetchTvSnapshotForTarget(
   target: string,
   sections?: TvSnapshotSection[],
   signal?: AbortSignal,
-): Promise<TvSnapshotV2> {
+): Promise<TvSnapshotV2>;
+/** With `etags`, sends If-None-Match and resolves to null when nothing changed (304). */
+export async function fetchTvSnapshotForTarget(
+  target: string,
+  sections: TvSnapshotSection[] | undefined,
+  signal: AbortSignal | undefined,
+  etags: Map<string, string>,
+): Promise<TvSnapshotV2 | null>;
+export async function fetchTvSnapshotForTarget(
+  target: string,
+  sections?: TvSnapshotSection[],
+  signal?: AbortSignal,
+  etags?: Map<string, string>,
+): Promise<TvSnapshotV2 | null> {
   if (!tvAppBaseUrl) throw new Error('TV snapshot API URL is not configured.');
   const url = new URL('/api/tv-display/snapshot', `${tvAppBaseUrl}/`);
   url.searchParams.set('target', target);
   if (sections?.length) url.searchParams.set('include', sections.join(','));
+  const key = url.toString();
+  const previous = etags?.get(key);
   const response = await fetch(url, {
     signal,
     cache: 'no-store',
-    headers: { Accept: 'application/json' },
+    headers: previous ? { Accept: 'application/json', 'If-None-Match': previous } : { Accept: 'application/json' },
   });
+  if (response.status === 304 && etags) return null;
   if (!response.ok) {
     throw new Error(`TV snapshot request failed (${response.status}).`);
   }
@@ -81,6 +98,8 @@ export async function fetchTvSnapshotForTarget(
   if (!isTvSnapshotV2(value) || value.target !== target) {
     throw new Error('TV snapshot response is invalid.');
   }
+  const etag = response.headers.get('etag');
+  if (etags && etag) etags.set(key, etag);
   return value;
 }
 
@@ -97,12 +116,13 @@ export interface CmsTvDevice {
   location: string | null;
   is_active: boolean;
   show_room_schedule: boolean;
+  show_faculty_info?: boolean;
   created_at: string;
   updated_at: string;
 }
 
 const TV_DEVICE_PUBLIC_COLUMNS =
-  'id,name,label,location,is_active,show_room_schedule,created_at,updated_at';
+  'id,name,label,location,is_active,show_room_schedule,show_faculty_info,created_at,updated_at';
 
 export interface CmsTvAnnouncement {
   id: string;
@@ -133,6 +153,8 @@ export interface CmsTvTicker {
 }
 
 export interface CmsTvEvent {
+  media_fit?: 'contain' | 'cover' | 'fill';
+  media_scale?: number;
   id: string;
   title: string;
   subtitle: string | null;
@@ -177,7 +199,6 @@ export async function fetchTvDisplayDataForTarget(target: TvTarget): Promise<TvD
       .select('*')
       .eq('is_active', true)
       .in('target', [target, 'all'])
-      .order('priority', { ascending: false })
       .order('created_at', { ascending: false }),
     supabase
       .from('cms_tv_ticker')
@@ -212,7 +233,7 @@ export async function fetchTvDisplayDataForTarget(target: TvTarget): Promise<TvD
   });
 
   return {
-    announcements: (announcementsRes.data as CmsTvAnnouncement[]) || [],
+    announcements: sortByPriority((announcementsRes.data as CmsTvAnnouncement[]) || []),
     ticker: (tickerRes.data as CmsTvTicker[]) || [],
     events: (eventsRes.data as CmsTvEvent[]) || [],
     settings,
@@ -224,15 +245,25 @@ export async function fetchTvDisplayDataForTarget(target: TvTarget): Promise<TvD
  */
 export async function fetchAllTvDisplayData(): Promise<TvDisplayData> {
   if (tvAppBaseUrl) {
-    const snapshot = await fetchTvSnapshotForTarget('all', ['announcements', 'ticker', 'events', 'settings']);
-    if (snapshot.errors && Object.keys(snapshot.errors).length > 0) {
-      throw new Error(`TV content is unavailable: ${Object.keys(snapshot.errors).join(', ')}`);
-    }
+    // A snapshot for 'all' only holds items aimed at every screen, so also read each
+    // active screen's snapshot and merge by id; per-screen counts then include its own items.
+    const devices = await fetchActiveDevices().catch(() => [] as CmsTvDevice[]);
+    const targets = ['all', ...devices.map((d) => d.name)];
+    const snapshots = await Promise.all(
+      targets.map((t) => fetchTvSnapshotForTarget(t, ['announcements', 'ticker', 'events', 'settings'])),
+    );
+    const failed = snapshots.find((snap) => snap.errors && Object.keys(snap.errors).length > 0);
+    if (failed) throw new Error(`TV content is unavailable: ${Object.keys(failed.errors ?? {}).join(', ')}`);
+    const merge = <T extends { id: string }>(section: 'announcements' | 'ticker' | 'events') => {
+      const byId = new Map<string, T>();
+      for (const snap of snapshots) for (const item of (snap.content?.[section] ?? []) as T[]) byId.set(item.id, item);
+      return [...byId.values()];
+    };
     return {
-      announcements: (snapshot.content?.announcements ?? []) as CmsTvAnnouncement[],
-      ticker: (snapshot.content?.ticker ?? []) as CmsTvTicker[],
-      events: (snapshot.content?.events ?? []) as CmsTvEvent[],
-      settings: snapshot.content?.settings ?? {},
+      announcements: sortByPriority(merge<CmsTvAnnouncement>('announcements')),
+      ticker: merge<CmsTvTicker>('ticker'),
+      events: merge<CmsTvEvent>('events'),
+      settings: snapshots[0].content?.settings ?? {},
     };
   }
   if (!isCmsSupabaseConfigured) throw new Error('CMS Supabase is not configured.');
@@ -241,7 +272,6 @@ export async function fetchAllTvDisplayData(): Promise<TvDisplayData> {
       .from('cms_tv_announcements')
       .select('*')
       .eq('is_active', true)
-      .order('priority', { ascending: false })
       .order('created_at', { ascending: false }),
     supabase
       .from('cms_tv_ticker')
@@ -274,7 +304,7 @@ export async function fetchAllTvDisplayData(): Promise<TvDisplayData> {
   });
 
   return {
-    announcements: (announcementsRes.data as CmsTvAnnouncement[]) || [],
+    announcements: sortByPriority((announcementsRes.data as CmsTvAnnouncement[]) || []),
     ticker: (tickerRes.data as CmsTvTicker[]) || [],
     events: (eventsRes.data as CmsTvEvent[]) || [],
     settings,
@@ -331,6 +361,8 @@ export interface RoutineSlotWithDetails {
   id: string;
   offering_id: string;
   room_number: string;
+  class_label?: string | null;
+  slot_kind?: 'class' | 'supervisor';
   day_of_week: number;
   start_time: string;
   end_time: string;

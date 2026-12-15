@@ -13,11 +13,8 @@ import { getSupabaseAdmin, isSupabaseAdminConfigured } from '@/lib/supabaseAdmin
 interface BulkRoomItem {
   room_number: string;
   building_name?: string | null;
-  capacity?: number;
-  room_type?: string;
+  floor_number?: string;
 }
-
-const VALID_ROOM_TYPES = ['classroom', 'lab', 'seminar', 'research'];
 
 export async function POST(request: NextRequest) {
   // ── Auth guard ──
@@ -43,8 +40,8 @@ export async function POST(request: NextRequest) {
     let skipped = 0;
 
     for (const item of items) {
-      if (!item.room_number) {
-        errors.push('Skipping: missing room number');
+      if (!item.room_number?.trim() || !item.building_name?.trim() || !item.floor_number?.trim()) {
+        errors.push('Skipping: room number, block and floor are required');
         skipped++;
         continue;
       }
@@ -77,11 +74,10 @@ export async function POST(request: NextRequest) {
       })
       .map(item => ({
         room_number: item._roomNumber,
-        building_name: item.building_name?.trim() || null,
-        capacity: item.capacity || 40,
-        room_type: VALID_ROOM_TYPES.includes(item.room_type || '')
-          ? item.room_type!
-          : 'classroom',
+        building_name: item.building_name!.trim(),
+        capacity: 40,
+        room_type: /lab/i.test(item._roomNumber) ? 'lab' : 'classroom',
+        floor_number: item.floor_number!.trim(),
         is_active: true,
       }));
 

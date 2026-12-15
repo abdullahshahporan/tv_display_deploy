@@ -153,6 +153,8 @@ CREATE TABLE IF NOT EXISTS public.routine_slots (
   start_time time without time zone NOT NULL,
   end_time time without time zone NOT NULL,
   rrule text,
+  class_label text,
+  slot_kind text NOT NULL DEFAULT 'class' CHECK (slot_kind IN ('class', 'supervisor')),
   created_at timestamp with time zone NOT NULL DEFAULT now(),
   section text,
   valid_from date,
@@ -427,6 +429,8 @@ CREATE TABLE IF NOT EXISTS public.cms_tv_settings (
 );
 CREATE TABLE IF NOT EXISTS public.cms_tv_events (
 
+  media_fit text NOT NULL DEFAULT 'contain' CHECK (media_fit IN ('contain', 'cover', 'fill')),
+  media_scale integer NOT NULL DEFAULT 100 CHECK (media_scale BETWEEN 50 AND 100),
   id uuid NOT NULL DEFAULT gen_random_uuid(),
   title text NOT NULL,
   subtitle text,
@@ -912,7 +916,7 @@ CREATE INDEX IF NOT EXISTS idx_admin_direct_bookings_tv_date
 
 -- BEGIN supabase/migrations/20260905000000_authenticated_boundary.sql
 
-begin;
+-- (begin removed: the installer applies this whole file in one transaction with psql -1)
 
 alter table public.profiles add column if not exists session_version integer not null default 0;
 create or replace function public.invalidate_profile_sessions() returns trigger
@@ -1096,14 +1100,14 @@ do $$ declare t record; predicate text; begin
    execute format('create policy cms_admin on public.%I for all to authenticated using(deptflow_private.is_admin()) with check(deptflow_private.is_admin())',t.tablename);
  end loop;
 end $$;
-commit;
+-- (commit removed: the installer applies this whole file in one transaction with psql -1)
 
 -- END supabase/migrations/20260905000000_authenticated_boundary.sql
 
 
 -- BEGIN supabase/migrations/20260905001000_atomic_geo_attendance.sql
 
-begin;
+-- (begin removed: the installer applies this whole file in one transaction with psql -1)
 create unique index if not exists geo_attendance_once on public.geo_attendance_logs(geo_room_id,student_user_id);
 create unique index if not exists attendance_record_once on public.attendance_records(session_id,enrollment_id);
 create or replace function public.submit_geo_attendance(p_student uuid,p_room uuid,p_lat double precision,p_lon double precision,p_code text default null)
@@ -1148,14 +1152,14 @@ begin
 end $$;
 revoke all on function public.submit_geo_attendance(uuid,uuid,double precision,double precision,text) from public,anon,authenticated;
 grant execute on function public.submit_geo_attendance(uuid,uuid,double precision,double precision,text) to service_role;
-commit;
+-- (commit removed: the installer applies this whole file in one transaction with psql -1)
 
 -- END supabase/migrations/20260905001000_atomic_geo_attendance.sql
 
 
 -- BEGIN supabase/migrations/20260905002000_booking_and_client_policies.sql
 
-begin;
+-- (begin removed: the installer applies this whole file in one transaction with psql -1)
 -- Pending requests are submitted through authenticated server APIs. Approval is
 -- serialized on the physical room, including competing request types.
 create or replace function public.check_approved_booking() returns trigger
@@ -1222,14 +1226,14 @@ using(is_published and (expires_at is null or expires_at>now()) and target_term 
 create policy cohort_notice on public.notices for select to authenticated
 using(is_published and (expires_at is null or expires_at>now()) and exists(select 1 from students s where s.user_id=auth.uid()
  and (target_term is null or target_term=s.term) and (target_session is null or target_session=s.session) and (target_batch is null or target_batch=s.batch)));
-commit;
+-- (commit removed: the installer applies this whole file in one transaction with psql -1)
 
 -- END supabase/migrations/20260905002000_booking_and_client_policies.sql
 
 
 -- BEGIN supabase/migrations/20260905003000_inbox_and_legacy_marks.sql
 
-begin;
+-- (begin removed: the installer applies this whole file in one transaction with psql -1)
 -- Keep legacy CSV marks available without allowing one offering to overwrite another.
 create table if not exists public.exam_marks (
   id uuid primary key default gen_random_uuid(),
@@ -1273,27 +1277,27 @@ do $$ declare v record; begin
    execute format('revoke all on public.%I from public,anon,authenticated',v.relname);
  end loop;
 end $$;
-commit;
+-- (commit removed: the installer applies this whole file in one transaction with psql -1)
 
 -- END supabase/migrations/20260905003000_inbox_and_legacy_marks.sql
 
 
 -- BEGIN supabase/migrations/20260905004000_student_requests.sql
 
-begin;
+-- (begin removed: the installer applies this whole file in one transaction with psql -1)
 -- Students request progression; only the existing administrative endpoint approves it.
 grant insert(student_user_id,current_term,requested_term,reason) on public.term_upgrade_requests to authenticated;
 create policy upgrade_request on public.term_upgrade_requests for insert to authenticated
 with check(student_user_id=auth.uid() and status='pending' and admin_user_id is null and reviewed_at is null
  and exists(select 1 from students s where s.user_id=auth.uid() and s.term=current_term));
-commit;
+-- (commit removed: the installer applies this whole file in one transaction with psql -1)
 
 -- END supabase/migrations/20260905004000_student_requests.sql
 
 
 -- BEGIN supabase/migrations/20260905005000_manual_attendance.sql
 
-begin;
+-- (begin removed: the installer applies this whole file in one transaction with psql -1)
 create or replace function public.record_teacher_attendance(p_teacher uuid,p_offering uuid,p_starts timestamptz,p_room text,p_entries jsonb)
 returns uuid language plpgsql security definer set search_path=public,pg_temp as $$
 declare sid uuid; entry record; enrollment uuid; course_code_value text; student_roll_value text;
@@ -1333,19 +1337,19 @@ begin
 end $$;
 revoke all on function public.enqueue_notification_delivery() from public,anon,authenticated;
 create trigger notification_delivery_outbox after insert on public.notifications for each row execute function public.enqueue_notification_delivery();
-commit;
+-- (commit removed: the installer applies this whole file in one transaction with psql -1)
 
 -- END supabase/migrations/20260905005000_manual_attendance.sql
 
 
 -- BEGIN supabase/migrations/20260905006000_solver_run_evidence.sql
 
-begin;
+-- (begin removed: the installer applies this whole file in one transaction with psql -1)
 alter table public.routine_generation_jobs add column if not exists solver_input jsonb;
 alter table public.routine_generation_jobs add column if not exists solver_metrics jsonb;
 alter table public.routine_drafts add column if not exists total_penalty numeric;
 alter table public.routine_drafts add column if not exists penalty_components jsonb;
-commit;
+-- (commit removed: the installer applies this whole file in one transaction with psql -1)
 
 -- END supabase/migrations/20260905006000_solver_run_evidence.sql
 

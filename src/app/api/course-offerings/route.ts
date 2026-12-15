@@ -5,6 +5,7 @@
 // ==========================================
 
 import { NextRequest, NextResponse } from 'next/server';
+import { deriveTermFromCode } from '@/lib/academicTerm';
 import { badRequest, conflict, internalError, ok } from '@/lib/apiResponse';
 import { requireField, requireFields } from '@/lib/validators';
 import { COURSE_OFFERING_WITH_DETAILS } from '@/lib/queryConstants';
@@ -12,7 +13,6 @@ import { notifyTeacherCourseAssigned, notifyStudentCourseAssigned } from '@/lib/
 import { dispatchPendingPushNotifications } from '@/lib/pushDispatch';
 import { getSupabaseAdmin, isSupabaseAdminConfigured } from '@/lib/supabaseAdmin';
 import { requireServerSession } from '@/lib/serverAuth';
-import { hashPassword } from '@/lib/passwordUtils';
 import { withAdminRateLimit } from '@/lib/withRateLimit';
 
 // ── Helpers ────────────────────────────────────────────
@@ -28,18 +28,6 @@ function serviceGuard() {
   return null;
 }
 
-function deriveTermFromCode(code: string): string | null {
-  const digits = code.replace(/\D/g, '');
-  if (digits.length < 2) return null;
-
-  const year = Number.parseInt(digits[0], 10);
-  const semester = Number.parseInt(digits[1], 10);
-  if (year >= 1 && year <= 4 && semester >= 1 && semester <= 2) {
-    return `${year}-${semester}`;
-  }
-
-  return null;
-}
 
 /** Resolve a term from the curriculum table or course code pattern. */
 async function resolveTerm(db: ReturnType<typeof getSupabaseAdmin>, courseId: string, providedTerm?: string): Promise<string> {
@@ -85,59 +73,6 @@ function normalizeExternalTeacherName(value: unknown): string | null {
   return cleaned.length > 0 ? cleaned : null;
 }
 
-function buildExternalTeacherEmail(name: string, userId: string): string {
-  const slug = name
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '.')
-    .replace(/^\.+|\.+$/g, '')
-    .slice(0, 40) || 'external.teacher';
-  return `${slug}.${userId.slice(0, 8)}@external.kuet-cse.local`;
-}
-
-async function findOrCreateExternalTeacher(
-  db: ReturnType<typeof getSupabaseAdmin>,
-  fullName: string,
-): Promise<string> {
-  const { data: existing, error: existingError } = await db
-    .from('teachers')
-    .select('user_id')
-    .eq('department', 'External')
-    .ilike('full_name', fullName)
-    .limit(1)
-    .maybeSingle();
-
-  if (existingError) throw existingError;
-  if (existing?.user_id) return existing.user_id;
-
-  const userId = crypto.randomUUID();
-  const passwordHash = await hashPassword(crypto.randomUUID());
-
-  const { error: profileError } = await db
-    .from('profiles')
-    .insert({
-      user_id: userId,
-      role: 'TEACHER',
-      email: buildExternalTeacherEmail(fullName, userId),
-      password_hash: passwordHash,
-      is_active: false,
-    });
-
-  if (profileError) throw profileError;
-
-  const { error: teacherError } = await db
-    .from('teachers')
-    .insert({
-      user_id: userId,
-      full_name: fullName,
-      phone: 'External',
-      designation: 'LECTURER',
-      department: 'External',
-    });
-
-  if (teacherError) throw teacherError;
-  return userId;
-}
-
 // ── GET /api/course-offerings ──────────────────────────
 
 export const GET = withAdminRateLimit(async function GET(request: NextRequest) {
@@ -179,8 +114,15 @@ export const POST = withAdminRateLimit(async function POST(request: NextRequest)
     const db = getSupabaseAdmin();
     const body = await request.json();
     const { course_id, section, term, session } = body;
-    let { teacher_user_id } = body;
-    const externalTeacherName = normalizeExternalTeacherName(body.external_teacher_name);
+    const teacher_user_id = body.teacher_user_id || null;
+    const externalTeacherName = normalizeExternalTeacherName(body.external_teacher_name)?.toUpperCase() || null;
+    if (externalTeacherName && !/^[A-Z0-9]{1,12}$/.test(externalTeacherName)) return badRequest('Visiting teacher needs a short code of 1-12 letters or digits');
+    if (teacher_user_id && externalTeacherName) return badRequest('Choose either a department teacher or a visiting teacher');
+    const externalFullName = externalTeacherName ? normalizeExternalTeacherName(body.external_teacher_full_name) : null;
+    const externalDepartment = externalTeacherName ? normalizeExternalTeacherName(body.external_teacher_department)?.toUpperCase() ?? null : null;
+    if ((externalFullName?.length ?? 0) > 120 || (externalDepartment?.length ?? 0) > 20) {
+      return badRequest('Visiting teacher name must be at most 120 characters and department at most 20');
+    }
 
     const fieldCheck = requireFields({ course_id });
     if (!fieldCheck.valid) return badRequest(fieldCheck.error!);
@@ -189,26 +131,23 @@ export const POST = withAdminRateLimit(async function POST(request: NextRequest)
     }
 
     const isExternalTeacher = !teacher_user_id && !!externalTeacherName;
-    if (!teacher_user_id && externalTeacherName) {
-      teacher_user_id = await findOrCreateExternalTeacher(db, externalTeacherName);
-    }
-
-    // Check for duplicate assignment
-    const { data: existing } = await db
-      .from('course_offerings')
-      .select('id')
-      .eq('course_id', course_id)
-      .eq('teacher_user_id', teacher_user_id)
-      .maybeSingle();
-
-    if (existing) return conflict('This teacher is already assigned to this course');
-
     const resolvedTerm = await resolveTerm(db, course_id, term);
     const resolvedSession = resolveSession(session);
+    if (!/^[1-4]-[12]$/.test(resolvedTerm) || !/^\d{4}-\d{4}$/.test(resolvedSession)) return badRequest('Invalid term or session');
+    let duplicateQuery = db.from('course_offerings').select('id').eq('course_id', course_id)
+      .eq('term', resolvedTerm).eq('session', resolvedSession).limit(1);
+    duplicateQuery = teacher_user_id ? duplicateQuery.eq('teacher_user_id', teacher_user_id)
+      : duplicateQuery.is('teacher_user_id', null).eq('external_teacher_name', externalTeacherName);
+    const { data: existing, error: duplicateError } = await duplicateQuery.maybeSingle();
+    if (duplicateError) throw duplicateError;
+    if (existing) return conflict('This teacher is already assigned to this course for this term and session');
 
     const insertData: Record<string, unknown> = {
       course_id,
       teacher_user_id,
+      external_teacher_name: externalTeacherName,
+      external_teacher_full_name: externalFullName,
+      external_teacher_department: externalDepartment,
       term: resolvedTerm,
       session: resolvedSession,
     };
@@ -228,7 +167,7 @@ export const POST = withAdminRateLimit(async function POST(request: NextRequest)
       const courseCode = courses?.code ?? 'Unknown';
       const courseTitle = courses?.title ?? courseCode;
       const teachers = (data as Record<string, unknown>).teachers as { full_name?: string; department?: string } | null;
-      const teacherName = teachers?.full_name ?? null;
+      const teacherName = teachers?.full_name ?? externalFullName ?? externalTeacherName;
       await Promise.all([
         isExternalTeacher
           ? Promise.resolve()

@@ -2,24 +2,11 @@
 
 import { useAuth } from '@/contexts/AuthContext';
 import { canAccessMenu } from '@/lib/adminPermissions';
-import {
-    ChevronLeft,
-    ChevronRight,
-    Clock,
-    GraduationCap,
-    LogOut,
-    Monitor,
-    Building2,
-    Sparkles,
-    Users
-} from 'lucide-react';
+import { cn } from '@/lib/cn';
+import { LogOut, PanelLeftClose, PanelLeftOpen } from 'lucide-react';
 import { useRouter } from 'next/navigation';
-
-interface MenuItem {
-  id: string;
-  label: string;
-  icon: React.ElementType;
-}
+import { ADMIN_NAV, TEACHER_NAV, type NavItem } from './navigation';
+import { initialsOf } from './ui/Display';
 
 interface SidebarProps {
   activeItem: string;
@@ -28,28 +15,24 @@ interface SidebarProps {
   onToggleCollapse: () => void;
 }
 
+export const SIDEBAR_WIDTH = { expanded: 256, collapsed: 72 } as const;
+
+const ROLE_LABEL: Record<string, string> = { admin: 'Administrator', head: 'Head of Department', teacher: 'Teacher' };
+
 export default function Sidebar({ activeItem, onMenuChange, isCollapsed, onToggleCollapse }: SidebarProps) {
   const router = useRouter();
   const { user, logout } = useAuth();
-  const isAdminLike = user?.role === 'admin' || user?.role === 'head';
 
-  const adminMenuItems: MenuItem[] = [
-    { id: 'faculty-info', label: 'Teacher Info', icon: Users },
-    { id: 'course-info', label: 'Course List', icon: GraduationCap },
-    { id: 'course-allocation', label: 'Teacher & Course', icon: GraduationCap },
-    { id: 'room-info', label: 'Room Info', icon: Building2 },
-    { id: 'class-routine', label: 'Class Routine', icon: Clock },
-    { id: 'tv-display', label: 'TV Display', icon: Monitor },
-  ];
+  const items: NavItem[] =
+    user?.role === 'teacher' ? TEACHER_NAV : ADMIN_NAV.filter((item) => canAccessMenu(user ?? null, item.id));
 
-  const teacherMenuItems: MenuItem[] = [
-    { id: 'tv-viewer', label: 'TV Display', icon: Monitor },
-  ];
-
-  const isTeacher = user?.role === 'teacher';
-  const filteredMenuItems = isTeacher && !isAdminLike
-    ? teacherMenuItems
-    : adminMenuItems.filter((item) => canAccessMenu(user ?? null, item.id));
+  // Keep the order of ADMIN_NAV while grouping consecutive items.
+  const groups = items.reduce<Array<{ name: string; items: NavItem[] }>>((acc, item) => {
+    const last = acc[acc.length - 1];
+    if (last && last.name === item.group) last.items.push(item);
+    else acc.push({ name: item.group, items: [item] });
+    return acc;
+  }, []);
 
   const handleLogout = () => {
     logout();
@@ -57,110 +40,132 @@ export default function Sidebar({ activeItem, onMenuChange, isCollapsed, onToggl
   };
 
   return (
-    <aside 
-      style={{ width: isCollapsed ? 80 : 260 }}
-      className="bg-[#1A0F08] h-screen fixed left-0 top-0 flex flex-col z-40 transition-[width] duration-200"
+    <aside
+      style={{ width: isCollapsed ? SIDEBAR_WIDTH.collapsed : SIDEBAR_WIDTH.expanded }}
+      className="fixed inset-y-0 left-0 z-40 flex flex-col border-r border-sidebar-line bg-sidebar text-sidebar-ink"
+      aria-label="Main navigation"
     >
-      {/* Header */}
-      <div className={`p-4 border-b border-[#2C1810] ${isCollapsed ? 'px-3' : ''}`}>
-        <div className="flex items-center justify-between">
-          {!isCollapsed && (
-            <div className="flex items-center gap-3">
-              <div className="w-9 h-9 rounded-lg bg-[#4A2A1A] flex items-center justify-center">
-                <Sparkles className="w-4 h-4 text-[#E8D5C4]" />
-              </div>
-              <div>
-                <h2 className="text-base font-bold text-[#F8E9D7]">KUET CSE</h2>
-                <p className="text-[11px] font-medium text-[#CFB394]">Automation Portal</p>
-              </div>
-            </div>
-          )}
-          
-          <button
-            onClick={onToggleCollapse}
-            className={`p-1.5 rounded-md bg-[#2C1810] text-[#E2C9A9] transition-colors hover:bg-[#4A2A1A] hover:text-[#FFF1DF] ${isCollapsed ? 'mx-auto' : ''}`}
-            title={isCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-          >
-            {isCollapsed ? <ChevronRight className="w-4 h-4" /> : <ChevronLeft className="w-4 h-4" />}
-          </button>
-        </div>
-      </div>
-
-      {/* User Info */}
-      <div className={`p-4 border-b border-[#2C1810] ${isCollapsed ? 'px-3' : ''}`}>
-        <div className={`flex items-center gap-3 ${isCollapsed ? 'justify-center' : ''}`}>
-          <div className="relative">
-            <div className="w-9 h-9 rounded-full bg-[#4A2A1A] flex items-center justify-center text-[#F8E9D7] font-bold text-sm">
-              {user?.name?.charAt(0) || 'U'}
-            </div>
-            <div className={`absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full border-2 border-[#1A0F08] ${user?.role === 'admin' ? 'bg-emerald-400' : 'bg-[#D1B28F]'}`} />
+      {/* Brand */}
+      <div className={cn('flex h-16 shrink-0 items-center gap-3 border-b border-sidebar-line', isCollapsed ? 'justify-center px-2' : 'px-4')}>
+        <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-white p-1 shadow-sm">
+          <img src="/kuet-logo.png" alt="KUET" className="h-full w-full object-contain" />
+        </span>
+        {!isCollapsed && (
+          <div className="min-w-0 leading-tight">
+            <p className="truncate text-[15px] font-semibold">KUET CSE</p>
+            <p className="truncate text-xs text-sidebar-muted">Department Interface</p>
           </div>
-          {!isCollapsed && (
-            <div className="flex-1 min-w-0">
-              <p className="text-sm font-bold text-[#F8E9D7] truncate">
-                {user?.name || 'User'}
-              </p>
-              <p className="text-xs font-medium text-[#CFB394] capitalize">
-                {user?.role || 'Guest'}
-              </p>
-            </div>
-          )}
-        </div>
+        )}
       </div>
 
-      {/* Menu Items */}
-      <nav className="flex-1 p-2 space-y-0.5 overflow-y-auto [&::-webkit-scrollbar]:w-[3px] [&::-webkit-scrollbar-track]:bg-transparent [&::-webkit-scrollbar-thumb]:bg-[#6E4229] [&::-webkit-scrollbar-thumb]:rounded-full">
-        {filteredMenuItems.map((item) => {
-          const Icon = item.icon;
-          const isActive = activeItem === item.id;
-          
-          return (
-            <button 
-              key={item.id} 
-              onClick={() => onMenuChange(item.id)}
-              className="w-full"
-            >
-              <div
-                className={`w-full flex items-center gap-3 px-3 py-2 rounded-md text-left transition-colors duration-100 relative group ${
-                  isActive
-                    ? 'bg-[#6E4229] text-[#FFF2E3] font-bold shadow-[inset_0_0_0_1px_rgba(255,233,215,0.08)]'
-                    : 'text-[#E6CCAE] font-semibold hover:bg-[#2C1810] hover:text-[#FFF1DF]'
-                } ${isCollapsed ? 'justify-center px-2' : ''}`}
-              >
-                <Icon className={`w-[18px] h-[18px] flex-shrink-0 ${isActive ? 'text-[#FFF2E3]' : 'text-[#DABD9C]'}`} />
-                
-                {!isCollapsed && (
-                  <span className="text-[14px] font-semibold tracking-[0.01em] whitespace-nowrap overflow-hidden">
-                    {item.label}
-                  </span>
-                )}
-
-                {isActive && !isCollapsed && (
-                  <div className="absolute right-2 w-1.5 h-1.5 rounded-full bg-gray-100" />
-                )}
-
-                {isCollapsed && (
-                  <div className="absolute left-full ml-2 px-2 py-1 bg-[#1A0F08] border border-[#6E4229] text-[#FFF2E3] text-xs rounded-md opacity-0 invisible group-hover:opacity-100 group-hover:visible transition-opacity whitespace-nowrap z-50">
-                    {item.label}
-                  </div>
-                )}
-              </div>
-            </button>
-          );
-        })}
+      {/* Navigation */}
+      <nav className="flex-1 overflow-y-auto px-3 py-4">
+        {groups.map((group) => (
+          <div key={group.name} className="mb-5 last:mb-0">
+            {!isCollapsed ? (
+              <p className="mb-1.5 px-3 text-xs font-medium text-sidebar-muted">{group.name}</p>
+            ) : (
+              <div className="mx-auto mb-2 h-px w-6 bg-sidebar-line" aria-hidden />
+            )}
+            <ul className="space-y-0.5">
+              {group.items.map((item) => {
+                const Icon = item.icon;
+                const active = activeItem === item.id;
+                return (
+                  <li key={item.id} className="group relative">
+                    <button
+                      type="button"
+                      onClick={() => onMenuChange(item.id)}
+                      aria-current={active ? 'page' : undefined}
+                      aria-label={isCollapsed ? item.label : undefined}
+                      className={cn(
+                        'relative flex h-10 w-full items-center gap-3 rounded-lg text-left text-sm font-medium',
+                        'transition-colors duration-quick ease-std',
+                        'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sidebar-indicator/70',
+                        isCollapsed ? 'justify-center px-0' : 'px-3',
+                        active
+                          ? 'bg-sidebar-active text-white'
+                          : 'text-sidebar-muted hover:bg-sidebar-active/60 hover:text-sidebar-ink',
+                      )}
+                    >
+                      {active && (
+                        <span className="absolute left-0 top-2 bottom-2 w-[3px] rounded-r-full bg-sidebar-indicator" aria-hidden />
+                      )}
+                      <Icon className="h-[18px] w-[18px] shrink-0" aria-hidden />
+                      {!isCollapsed && <span className="truncate">{item.label}</span>}
+                    </button>
+                    {isCollapsed && (
+                      <span
+                        role="tooltip"
+                        className="pointer-events-none invisible absolute left-full top-1/2 z-50 ml-3 -translate-y-1/2 whitespace-nowrap rounded-md bg-ink px-2.5 py-1.5 text-xs font-medium text-surface opacity-0 shadow-pop transition-opacity duration-quick group-hover:visible group-hover:opacity-100"
+                      >
+                        {item.label}
+                      </span>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          </div>
+        ))}
       </nav>
 
-      {/* Footer Actions */}
-      {!user?.autoLogin && <div className={`p-2 border-t border-[#2C1810] space-y-0.5 ${isCollapsed ? 'px-2' : ''}`}>
+      {/* Account + collapse */}
+      <div className="shrink-0 border-t border-sidebar-line p-3">
+        <div className={cn('flex items-center gap-3 rounded-lg', isCollapsed ? 'justify-center' : 'px-1 py-1')}>
+          <span
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-sidebar-active text-xs font-semibold text-white"
+            title={isCollapsed ? user?.name : undefined}
+            aria-hidden
+          >
+            {initialsOf(user?.name)}
+          </span>
+          {!isCollapsed && (
+            <div className="min-w-0 flex-1 leading-tight">
+              <p className="truncate text-sm font-medium">{user?.name || 'User'}</p>
+              <p className="truncate text-xs text-sidebar-muted">{ROLE_LABEL[user?.role ?? ''] ?? 'Guest'}</p>
+            </div>
+          )}
+          {!isCollapsed && !user?.autoLogin && (
+            <button
+              type="button"
+              onClick={handleLogout}
+              aria-label="Sign out"
+              title="Sign out"
+              className="flex h-8 w-8 items-center justify-center rounded-md text-sidebar-muted transition-colors duration-quick hover:bg-sidebar-active hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sidebar-indicator/70"
+            >
+              <LogOut className="h-4 w-4" aria-hidden />
+            </button>
+          )}
+        </div>
+
         <button
-          onClick={handleLogout}
-          className={`w-full flex items-center gap-3 px-3 py-2 rounded-md text-red-300 font-semibold transition-colors hover:bg-red-500/10 hover:text-red-200 ${isCollapsed ? 'justify-center px-2' : ''}`}
-          title={isCollapsed ? 'Logout' : ''}
+          type="button"
+          onClick={onToggleCollapse}
+          aria-label={isCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+          title={isCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+          className={cn(
+            'mt-2 flex h-9 w-full items-center gap-3 rounded-lg text-sm text-sidebar-muted transition-colors duration-quick',
+            'hover:bg-sidebar-active/60 hover:text-sidebar-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sidebar-indicator/70',
+            isCollapsed ? 'justify-center' : 'px-3',
+          )}
         >
-          <LogOut className="w-[18px] h-[18px]" />
-          {!isCollapsed && <span className="text-[14px] font-semibold">Logout</span>}
+          {isCollapsed ? <PanelLeftOpen className="h-[18px] w-[18px]" aria-hidden /> : <PanelLeftClose className="h-[18px] w-[18px]" aria-hidden />}
+          {!isCollapsed && <span>Collapse</span>}
         </button>
-      </div>}
+
+        {isCollapsed && !user?.autoLogin && (
+          <button
+            type="button"
+            onClick={handleLogout}
+            aria-label="Sign out"
+            title="Sign out"
+            className="mt-1 flex h-9 w-full items-center justify-center rounded-lg text-sidebar-muted transition-colors duration-quick hover:bg-sidebar-active/60 hover:text-white"
+          >
+            <LogOut className="h-[18px] w-[18px]" aria-hidden />
+          </button>
+        )}
+      </div>
     </aside>
   );
 }

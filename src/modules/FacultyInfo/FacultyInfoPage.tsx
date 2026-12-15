@@ -1,598 +1,479 @@
 "use client";
 
-import SpotlightCard from '@/components/ui/SpotlightCard';
-import { TeacherDesignation, TeacherWithAuth } from '@/lib/supabase';
-import { addTeacher, getAllTeachersResult, deleteTeacher, resetTeacherPassword, updateTeacherProfile, toggleTeacherLeave, setTeacherHead } from '@/services/teacherService';
-import { motion, AnimatePresence } from 'framer-motion';
-import { Plus, UserCog, Loader2, AlertCircle, X, Check, Key, Upload, UserX } from 'lucide-react';
-import { useEffect, useState } from 'react';
-import FacultyCard from './FacultyCard';
+import { Button } from '@/components/ui/Button';
+import { Avatar, Card, PageHeader } from '@/components/ui/Display';
+import { Alert, EmptyState, Skeleton, useConfirm, useToast } from '@/components/ui/Feedback';
+import { Input, SearchInput, Select } from '@/components/ui/Form';
+import { Modal } from '@/components/ui/Modal';
 import { FileUploadModal, teacherUploadConfig } from '@/components/upload';
+import { TeacherDesignation, TeacherWithAuth } from '@/lib/supabase';
+import {
+  addTeacher,
+  deleteTeacher,
+  getAllTeachersResult,
+  setTeacherHead,
+  updateTeacherProfile,
+  uploadTeacherPhoto,
+} from '@/services/teacherService';
+import { ImageUp, Plus, Trash2, Upload, UserPlus, Users } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import FacultyCard, { DESIGNATION_OPTIONS } from './FacultyCard';
+
+const EMPTY_FORM = { full_name: '', short_code: '', phone: '', designation: 'LECTURER' as TeacherDesignation, photo_url: '' };
+
+const DESIGNATION_RANK: Record<string, number> = {
+  PROFESSOR: 0,
+  ASSOCIATE_PROFESSOR: 1,
+  ASSISTANT_PROFESSOR: 2,
+  LECTURER: 3,
+};
 
 export default function FacultyInfoPage() {
+  const toast = useToast();
+  const confirm = useConfirm();
+
   const [teachers, setTeachers] = useState<TeacherWithAuth[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [searchTerm, setSearchTerm] = useState('');
   const [filterDesignation, setFilterDesignation] = useState<string>('all');
-  const [activeTab, setActiveTab] = useState<'view' | 'add'>('view');
 
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [success, setSuccess] = useState<string | null>(null);
+  const [addOpen, setAddOpen] = useState(false);
+  const [formData, setFormData] = useState(EMPTY_FORM);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+
   const [editingTeacher, setEditingTeacher] = useState<TeacherWithAuth | null>(null);
-  const [editFormData, setEditFormData] = useState({ full_name: '', phone: '', designation: 'LECTURER' as TeacherDesignation });
-  const [passwordPopup, setPasswordPopup] = useState<{ show: boolean; password: string; teacherName: string }>({ show: false, password: '', teacherName: '' });
+  const [editFormData, setEditFormData] = useState(EMPTY_FORM);
   const [showUpload, setShowUpload] = useState(false);
 
-  const [formData, setFormData] = useState({
-    full_name: '',
-    email: '',
-    phone: '',
-    designation: 'LECTURER' as TeacherDesignation,
-  });
-
-  // Load teachers on mount
-  useEffect(() => {
-    loadTeachers();
-  }, []);
-
-  const loadTeachers = async () => {
+  const loadTeachers = useCallback(async () => {
     setLoading(true);
-    setError(null);
+    setLoadError(null);
     const result = await getAllTeachersResult();
     if (result.success && result.data) {
-      setTeachers(result.data.filter((teacher) => teacher.department !== 'External'));
+      setTeachers(result.data.filter((teacher) => teacher.department !== 'External' && teacher.profile?.is_active !== false));
     } else {
       setTeachers([]);
-      setError(result.error || 'Failed to load faculty records');
+      setLoadError(result.error || 'Failed to load teacher records');
     }
     setLoading(false);
-  };
+  }, []);
 
-  const designationRank: Record<string, number> = {
-    PROFESSOR: 0,
-    ASSOCIATE_PROFESSOR: 1,
-    ASSISTANT_PROFESSOR: 2,
-    LECTURER: 3,
-  };
+  useEffect(() => {
+    loadTeachers();
+  }, [loadTeachers]);
 
-  const filteredTeachers = teachers.filter(t => {
-    const matchesSearch = t.full_name.toLowerCase().includes(searchTerm.toLowerCase()) ||
-                          t.profile.email.toLowerCase().includes(searchTerm.toLowerCase());
-    const matchesDesignation = filterDesignation === 'all' || t.designation === filterDesignation;
-    return matchesSearch && matchesDesignation;
-  }).sort((a, b) => {
-    // On-leave teachers always go to the bottom
-    if (a.is_on_leave !== b.is_on_leave) return a.is_on_leave ? 1 : -1;
-    // Within same leave status, sort by designation rank
-    return (designationRank[a.designation] ?? 9) - (designationRank[b.designation] ?? 9);
-  });
-
-  const activeTeachers = filteredTeachers.filter(t => !t.is_on_leave);
-  const onLeaveTeachers = filteredTeachers.filter(t => t.is_on_leave);
-
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setLoading(true);
-    setError(null);
-    setSuccess(null);
-
-    const result = await addTeacher(formData);
-
-    if (result.success) {
-      setSuccess('Teacher added successfully!');
-      setFormData({ full_name: '', email: '', phone: '', designation: 'LECTURER' });
-      setActiveTab('view'); // Switch to view tab
-      await loadTeachers();
-      setTimeout(() => setSuccess(null), 3000);
-    } else {
-      setError(result.error || 'Failed to add teacher');
-    }
-
-    setLoading(false);
-  };
-
-  const handleDelete = async (userId: string) => {
-    if (!confirm('Are you sure you want to deactivate this teacher?')) return;
-
-    setLoading(true);
-    const result = await deleteTeacher(userId);
-
-    if (result.success) {
-      setSuccess('Teacher deactivated successfully!');
-      await loadTeachers();
-      setTimeout(() => setSuccess(null), 3000);
-    } else {
-      setError(result.error || 'Failed to deactivate teacher');
-    }
-
-    setLoading(false);
-  };
-
-  const handleCopyPassword = async (teacher: TeacherWithAuth) => {
-    setLoading(true);
-    const result = await resetTeacherPassword(teacher.user_id);
-    setLoading(false);
-
-    if (result.success && result.newPassword) {
-      setPasswordPopup({
-        show: true,
-        password: result.newPassword,
-        teacherName: teacher.full_name,
+  const filteredTeachers = useMemo(() => {
+    const term = searchTerm.trim().toLowerCase();
+    return teachers
+      .filter((t) => {
+        const matchesSearch =
+          !term ||
+          t.full_name.toLowerCase().includes(term) ||
+          (t.teacher_uid ?? '').toLowerCase().includes(term);
+        const matchesDesignation = filterDesignation === 'all' || t.designation === filterDesignation;
+        return matchesSearch && matchesDesignation;
+      })
+      .sort((a, b) => {
+        if (a.is_on_leave !== b.is_on_leave) return a.is_on_leave ? 1 : -1;
+        return (DESIGNATION_RANK[a.designation] ?? 9) - (DESIGNATION_RANK[b.designation] ?? 9);
       });
+  }, [teachers, searchTerm, filterDesignation]);
+
+  const activeTeachers = filteredTeachers.filter((t) => !t.is_on_leave);
+  const onLeaveTeachers = filteredTeachers.filter((t) => t.is_on_leave);
+  const hasFilters = filterDesignation !== 'all' || searchTerm.trim() !== '';
+
+  // ── Actions ─────────────────────────────────────────
+
+  const handleAdd = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSaving(true);
+    setFormError(null);
+    const result = await addTeacher(formData);
+    setSaving(false);
+    if (result.success) {
+      toast('success', 'Teacher added', formData.full_name);
+      setFormData(EMPTY_FORM);
+      setAddOpen(false);
+      await loadTeachers();
     } else {
-      setError(result.error || 'Failed to reset password');
-      setTimeout(() => setError(null), 3000);
+      setFormError(result.error || 'Failed to add teacher');
+    }
+  };
+
+  const handleDelete = async (teacher: TeacherWithAuth) => {
+    const ok = await confirm({
+      title: 'Delete this teacher?',
+      message: `${teacher.full_name} will be removed from Teacher Info. Existing routine records are kept.`,
+      confirmLabel: 'Delete',
+      tone: 'danger',
+    });
+    if (!ok) return;
+    const result = await deleteTeacher(teacher.user_id);
+    if (result.success) {
+      toast('success', 'Teacher deleted', teacher.full_name);
+      await loadTeachers();
+    } else {
+      toast('danger', 'Could not delete teacher', result.error);
     }
   };
 
   const handleEditProfile = (teacher: TeacherWithAuth) => {
     setEditingTeacher(teacher);
+    setFormError(null);
     setEditFormData({
       full_name: teacher.full_name,
-      phone: teacher.phone,
+      short_code: teacher.teacher_uid,
+      phone: teacher.phone ?? '',
       designation: teacher.designation,
+      photo_url: teacher.photo_url ?? '',
     });
   };
 
-  const handleUpdateProfile = async () => {
-    if (!editingTeacher) return;
-    setLoading(true);
-    setError(null);
+  const handlePhoto = async (teacher: TeacherWithAuth, file: File | null) => {
+    if (!file) {
+      const ok = await confirm({
+        title: 'Remove this photo?',
+        message: `${teacher.full_name} will show initials in Teacher Info and on the TV.`,
+        confirmLabel: 'Remove photo',
+        tone: 'danger',
+      });
+      if (!ok) return;
+    }
+    try {
+      const photo_url = file ? await uploadTeacherPhoto(file) : '';
+      const result = await updateTeacherProfile(teacher.user_id, { photo_url });
+      if (!result.success) throw new Error(result.error || 'Could not save the photo');
+      toast('success', file ? 'Photo saved' : 'Photo removed', teacher.full_name);
+      await loadTeachers();
+    } catch (error) {
+      toast('danger', 'Photo was not saved', error instanceof Error ? error.message : String(error));
+    }
+  };
 
-    const result = await updateTeacherProfile(editingTeacher.user_id, editFormData);
-
+  const handleToggleHead = async (teacher: TeacherWithAuth) => {
+    const makeHead = !(teacher.is_head || teacher.profile?.role === 'HEAD');
+    const ok = await confirm({
+      title: makeHead ? 'Make department head?' : 'Remove as department head?',
+      message: makeHead
+        ? `${teacher.full_name} will be shown as Head of the Department on the TV. Any current head is replaced.`
+        : `${teacher.full_name} will no longer be shown as Head of the Department.`,
+      confirmLabel: makeHead ? 'Make head' : 'Remove',
+    });
+    if (!ok) return;
+    const result = await setTeacherHead(teacher.user_id, makeHead);
     if (result.success) {
-      setSuccess('Profile updated successfully!');
+      toast('success', makeHead ? 'Department head updated' : 'Head removed', teacher.full_name);
+      await loadTeachers();
+    } else {
+      toast('danger', 'Could not update department head', result.error);
+    }
+  };
+
+  const handleUpdateProfile = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingTeacher) return;
+    setSaving(true);
+    setFormError(null);
+    const result = await updateTeacherProfile(editingTeacher.user_id, editFormData);
+    setSaving(false);
+    if (result.success) {
+      toast('success', 'Profile updated', editFormData.full_name);
       setEditingTeacher(null);
       await loadTeachers();
-      setTimeout(() => setSuccess(null), 3000);
     } else {
-      setError(result.error || 'Failed to update profile');
+      setFormError(result.error || 'Failed to update profile');
     }
-    setLoading(false);
   };
 
-  const handleToggleLeave = async (teacher: TeacherWithAuth) => {
-    setLoading(true);
-    const isOnLeave = !teacher.is_on_leave;
-    const result = await toggleTeacherLeave(teacher.user_id, isOnLeave);
-    if (result.success) {
-      setSuccess(`${teacher.full_name} marked as ${isOnLeave ? 'on leave' : 'present'}.`);
-      await loadTeachers();
-      setTimeout(() => setSuccess(null), 3000);
-    } else {
-      setError(result.error || 'Failed to update leave status');
-      setTimeout(() => setError(null), 3000);
-    }
-    setLoading(false);
+  const cardHandlers = {
+    onUpdate: handleEditProfile,
+    onDelete: handleDelete,
+    onToggleHead: handleToggleHead,
+    onPhoto: handlePhoto,
   };
 
-  const handleSetHead = async (teacher: TeacherWithAuth) => {
-    const isHead = teacher.is_head || teacher.profile.role === 'HEAD';
-    if (!confirm(isHead ? `Remove Head access from ${teacher.full_name}?` : `Make ${teacher.full_name} the Head of Department? This replaces the current Head.`)) return;
-    setLoading(true);
-    setError(null);
-    const result = await setTeacherHead(teacher.user_id, !isHead);
-    if (result.success) {
-      setSuccess(isHead ? 'Head access removed.' : 'Head access granted.');
-      await loadTeachers();
-    } else {
-      setError(result.error || 'Failed to update Head access');
-    }
-    setLoading(false);
-  };
+  // ── Render ──────────────────────────────────────────
 
   return (
     <div className="space-y-6">
-      {/* Success/Error Messages */}
-      {success && (
-        <motion.div
-          initial={{ opacity: 0, y: -20 }}
-          animate={{ opacity: 1, y: 0 }}
-          className="bg-emerald-500/20 border border-emerald-500/30 text-emerald-400 px-4 py-3 rounded-lg flex items-center gap-2"
+      <PageHeader
+        icon={Users}
+        title="Teacher Info"
+        description="Permanent department teachers. Visiting teachers are added with their course in Teacher & Course."
+        actions={
+          <>
+            <Button variant="secondary" icon={Upload} onClick={() => setShowUpload(true)}>Upload CSV</Button>
+            <Button icon={Plus} onClick={() => { setFormError(null); setAddOpen(true); }}>Add teacher</Button>
+          </>
+        }
+      />
+
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
+        <SearchInput
+          value={searchTerm}
+          onChange={setSearchTerm}
+          placeholder="Search by name or short code"
+          wrapperClassName="sm:max-w-sm"
+        />
+        <Select
+          value={filterDesignation}
+          onChange={(e) => setFilterDesignation(e.target.value)}
+          aria-label="Filter by designation"
+          wrapperClassName="sm:w-56"
         >
-          <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
-          </svg>
-          {success}
-        </motion.div>
-      )}
+          <option value="all">All designations</option>
+          {DESIGNATION_OPTIONS.map((d) => <option key={d.value} value={d.value}>{d.label}</option>)}
+        </Select>
+        {!loading && !loadError && (
+          <p className="text-sm text-ink-muted sm:ml-auto">
+            {filteredTeachers.length} of {teachers.length} teachers
+          </p>
+        )}
+      </div>
 
-      {error && (
-        <motion.div
-          initial={{ opacity: 0, y: -20 }}
-          animate={{ opacity: 1, y: 0 }}
-          className="bg-red-500/20 border border-red-500/30 text-red-400 px-4 py-3 rounded-lg flex items-center gap-2"
+      {loadError ? (
+        <Alert
+          tone="danger"
+          title="Teacher records could not be loaded"
+          action={<Button size="sm" variant="secondary" onClick={loadTeachers}>Retry</Button>}
         >
-          <AlertCircle className="w-5 h-5" />
-          {error}
-        </motion.div>
-      )}
-
-      {/* Header with Tabs */}
-      <motion.div 
-        initial={{ opacity: 0, y: -20 }}
-        animate={{ opacity: 1, y: 0 }}
-        className="flex flex-col md:flex-row md:items-center justify-between gap-4"
-      >
-        <div>
-          <h1 className="text-2xl font-bold text-gray-700 dark:text-white">Teacher Info</h1>
-          <p className="text-gray-400 dark:text-[#b1a7a6] mt-1">Permanent department teachers. Visiting teachers appear with their assigned courses in the routine.</p>
-        </div>
-        
-        <div className="flex items-center gap-2">
-          {/* Upload CSV Button */}
-          <motion.button
-            whileHover={{ scale: 1.02 }}
-            whileTap={{ scale: 0.98 }}
-            onClick={() => setShowUpload(true)}
-            className="px-4 py-2 border border-gray-200 dark:border-[#3d4951] text-gray-700 dark:text-[#b1a7a6] rounded-lg transition-all flex items-center gap-2 hover:bg-gray-50 dark:hover:bg-[#3d4951]/30"
-          >
-            <Upload className="w-5 h-5" />
-            Upload CSV
-          </motion.button>
-
-          {/* Tab Navigation */}
-          <div className="flex bg-gray-100 border border-gray-200 rounded-full p-1">
-            <button
-              onClick={() => setActiveTab('view')}
-              className={`px-5 py-2.5 rounded-full text-sm font-medium transition-all flex items-center gap-2 ${
-                activeTab === 'view' 
-                  ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-600/25' 
-                  : 'text-gray-500 hover:text-gray-700'
-              }`}
-            >
-              <UserCog className="w-4 h-4" />
-              View Faculty
-            </button>
-            <button
-              onClick={() => setActiveTab('add')}
-              className={`px-5 py-2.5 rounded-full text-sm font-medium transition-all flex items-center gap-2 ${
-                activeTab === 'add' 
-                  ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-600/25' 
-                  : 'text-gray-500 hover:text-gray-700'
-              }`}
-            >
-              <Plus className="w-4 h-4" />
-              Add Faculty
-            </button>
-          </div>
-        </div>
-      </motion.div>
-
-      {/* Content based on active tab */}
-      {activeTab === 'view' ? (
-        <>
-          {/* Filters */}
-          <motion.div 
-            initial={{ opacity: 0, y: 20 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ delay: 0.1 }}
-            className="flex flex-col sm:flex-row gap-4"
-          >
-            <div className="flex-1">
-              <input
-                type="text"
-                placeholder="Search by name or email..."
-                value={searchTerm}
-                onChange={(e) => setSearchTerm(e.target.value)}
-                className="w-full px-4 py-2 border border-gray-200 dark:border-[#3d4951] rounded-lg bg-white dark:bg-[#161a1d] text-gray-700 dark:text-white placeholder:text-gray-400 dark:placeholder:text-white/40 focus:border-indigo-400 dark:focus:border-red-400 focus:outline-none focus:ring-1 focus:ring-indigo-300 dark:focus:ring-red-400"
-              />
-            </div>
-            <select
-              value={filterDesignation}
-              onChange={(e) => setFilterDesignation(e.target.value)}
-              className="px-4 py-2 border border-gray-200 dark:border-[#3d4951] rounded-lg bg-white dark:bg-[#161a1d] text-gray-700 dark:text-white focus:border-indigo-400 dark:focus:border-red-400 focus:outline-none"
-            >
-              <option value="all">All Designations</option>
-              <option value="PROFESSOR">Professor</option>
-              <option value="ASSOCIATE_PROFESSOR">Associate Professor</option>
-              <option value="ASSISTANT_PROFESSOR">Assistant Professor</option>
-              <option value="LECTURER">Lecturer</option>
-            </select>
-          </motion.div>
-
-          {/* Faculty Grid */}
-          {loading && teachers.length === 0 ? (
-            <div className="flex items-center justify-center py-12">
-              <Loader2 className="w-8 h-8 animate-spin text-indigo-500 dark:text-red-600" />
-            </div>
-          ) : error ? null : filteredTeachers.length === 0 ? (
-            <div className="text-center py-12 text-gray-400 dark:text-[#b1a7a6]">
-              No teachers found. {filterDesignation !== 'all' || searchTerm ? 'Try adjusting your filters.' : 'Add your first teacher to get started.'}
-            </div>
-          ) : (
-            <div className="space-y-6">
-              {/* Active Teachers */}
-              {activeTeachers.length > 0 && (
-                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                  {activeTeachers.map((teacher, index) => (
-                    <FacultyCard
-                      key={teacher.user_id}
-                      teacher={teacher}
-                      index={index}
-                      onUpdate={handleEditProfile}
-                      onToggleLeave={handleToggleLeave}
-                      onSetHead={handleSetHead}
-                      onCopyPassword={handleCopyPassword}
-                      onDelete={(t) => handleDelete(t.user_id)}
-                    />
-                  ))}
+          {loadError}
+        </Alert>
+      ) : loading && teachers.length === 0 ? (
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3" aria-busy="true" aria-label="Loading teachers">
+          {Array.from({ length: 6 }, (_, i) => (
+            <Card key={i} aria-hidden>
+              <div className="flex items-center gap-3.5">
+                <Skeleton className="h-12 w-12 rounded-full" />
+                <div className="flex-1 space-y-2">
+                  <Skeleton className="w-2/3" />
+                  <Skeleton className="h-3 w-1/3" />
                 </div>
-              )}
-
-              {/* On Leave Separator & Section */}
-              {onLeaveTeachers.length > 0 && (
-                <>
-                  <div className="flex items-center gap-3 pt-2">
-                    <div className="flex-1 h-px bg-amber-500/30" />
-                    <div className="flex items-center gap-2 px-4 py-1.5 rounded-full bg-amber-500/10 border border-amber-500/20">
-                      <UserX className="w-4 h-4 text-amber-500" />
-                      <span className="text-sm font-medium text-amber-500">
-                        On Leave ({onLeaveTeachers.length})
-                      </span>
-                    </div>
-                    <div className="flex-1 h-px bg-amber-500/30" />
-                  </div>
-                  <p className="text-center text-xs text-gray-400 dark:text-amber-500/60 -mt-3">
-                    These teachers cannot be assigned to any course
-                  </p>
-                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 opacity-75">
-                    {onLeaveTeachers.map((teacher, index) => (
-                      <FacultyCard
-                        key={teacher.user_id}
-                        teacher={teacher}
-                        index={index}
-                        onUpdate={handleEditProfile}
-                        onToggleLeave={handleToggleLeave}
-                        onSetHead={handleSetHead}
-                        onCopyPassword={handleCopyPassword}
-                        onDelete={(t) => handleDelete(t.user_id)}
-                      />
-                    ))}
-                  </div>
-                </>
-              )}
+              </div>
+              <div className="mt-5 space-y-2 border-t border-line pt-4">
+                <Skeleton className="h-3 w-3/4" />
+                <Skeleton className="h-3 w-1/2" />
+              </div>
+            </Card>
+          ))}
+        </div>
+      ) : filteredTeachers.length === 0 ? (
+        <Card padded={false}>
+          <EmptyState
+            icon={Users}
+            title={hasFilters ? 'No teachers match these filters' : 'No teachers yet'}
+            description={hasFilters ? 'Try a different name or designation.' : 'Add the first teacher, or import a CSV file.'}
+            action={
+              hasFilters ? (
+                <Button variant="secondary" onClick={() => { setSearchTerm(''); setFilterDesignation('all'); }}>Clear filters</Button>
+              ) : (
+                <Button icon={Plus} onClick={() => setAddOpen(true)}>Add teacher</Button>
+              )
+            }
+          />
+        </Card>
+      ) : (
+        <div className="space-y-8">
+          {activeTeachers.length > 0 && (
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
+              {activeTeachers.map((teacher) => (
+                <FacultyCard key={teacher.user_id} teacher={teacher} {...cardHandlers} />
+              ))}
             </div>
           )}
-        </>
-      ) : (
-        /* Add Faculty Section */
-        <motion.div
-          initial={{ opacity: 0, y: 20 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ delay: 0.1 }}
-          className="max-w-2xl mx-auto"
-        >
-                <SpotlightCard className="p-6">
-                  <h2 className="text-xl font-bold text-gray-800 mb-6">Add New Faculty Member</h2>
-            <form onSubmit={handleSubmit} className="space-y-4">
-              <div>
-                <label className="block text-sm font-medium text-gray-600 mb-1">Full Name</label>
-                <input
-                  type="text"
-                  value={formData.full_name}
-                  onChange={(e) => setFormData({ ...formData, full_name: e.target.value })}
-                  className="w-full px-4 py-2 border border-gray-200 rounded-lg bg-white text-gray-700 focus:border-indigo-400 focus:outline-none focus:ring-1 focus:ring-indigo-300"
-                  required
-                  disabled={loading}
-                />
+
+          {onLeaveTeachers.length > 0 && (
+            <section aria-labelledby="on-leave-heading">
+              <div className="mb-3">
+                <h2 id="on-leave-heading" className="text-[15px] font-semibold text-ink">
+                  On leave <span className="font-normal text-ink-muted">({onLeaveTeachers.length})</span>
+                </h2>
+                <p className="text-sm text-ink-muted">These teachers cannot be assigned to courses until marked present.</p>
               </div>
-              <div>
-                <label className="block text-sm font-medium text-gray-600 mb-1">Email</label>
-                <input
-                  type="email"
-                  value={formData.email}
-                  onChange={(e) => setFormData({ ...formData, email: e.target.value })}
-                  placeholder="name@cse.kuet.ac.bd"
-                  className="w-full px-4 py-2 border border-gray-200 rounded-lg bg-white text-gray-700 placeholder:text-gray-400 focus:border-indigo-400 focus:outline-none focus:ring-1 focus:ring-indigo-300"
-                  required
-                  disabled={loading}
-                />
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
+                {onLeaveTeachers.map((teacher) => (
+                  <FacultyCard key={teacher.user_id} teacher={teacher} {...cardHandlers} />
+                ))}
               </div>
-              <div className="grid grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-sm font-medium text-gray-600 mb-1">Phone <span className="text-gray-400">(optional)</span></label>
-                  <input
-                    type="tel"
-                    value={formData.phone}
-                    onChange={(e) => setFormData({ ...formData, phone: e.target.value })}
-                    placeholder="e.g., 01712345678"
-                    className="w-full px-4 py-2 border border-gray-200 rounded-lg bg-white text-gray-700 placeholder:text-gray-400 focus:border-indigo-400 focus:outline-none focus:ring-1 focus:ring-indigo-300"
-                    disabled={loading}
-                  />
-                </div>
-                <div>
-                  <label className="block text-sm font-medium text-gray-600 mb-1">Designation</label>
-                  <select
-                    value={formData.designation}
-                    onChange={(e) => setFormData({ ...formData, designation: e.target.value as TeacherDesignation })}
-                    className="w-full px-4 py-2 border border-gray-200 rounded-lg bg-white text-gray-700 focus:border-indigo-400 focus:outline-none focus:ring-1 focus:ring-indigo-300"
-                    disabled={loading}
-                  >
-                    <option value="PROFESSOR">Professor</option>
-                    <option value="ASSOCIATE_PROFESSOR">Associate Professor</option>
-                    <option value="ASSISTANT_PROFESSOR">Assistant Professor</option>
-                    <option value="LECTURER">Lecturer</option>
-                  </select>
-                </div>
-              </div>
-              <div className="flex gap-3 pt-4">
-                <motion.button
-                  whileHover={{ scale: 1.02 }}
-                  whileTap={{ scale: 0.98 }}
-                  type="button"
-                  onClick={() => setFormData({ full_name: '', email: '', phone: '', designation: 'LECTURER' })}
-                  className="flex-1 px-4 py-2 border border-gray-200 rounded-full text-gray-600 hover:bg-gray-50"
-                  disabled={loading}
-                >
-                  Reset
-                </motion.button>
-                <motion.button
-                  whileHover={{ scale: 1.02 }}
-                  whileTap={{ scale: 0.98 }}
-                  type="submit"
-                  className="flex-1 px-4 py-2 bg-indigo-600 text-white rounded-full flex items-center justify-center gap-2"
-                  disabled={loading}
-                >
-                  {loading ? (
-                    <>
-                      <Loader2 className="w-4 h-4 animate-spin" />
-                      Adding...
-                    </>
-                  ) : (
-                    'Add Faculty'
-                  )}
-                </motion.button>
-              </div>
-            </form>
-          </SpotlightCard>
-        </motion.div>
+            </section>
+          )}
+        </div>
       )}
 
-      {/* Edit Profile Modal */}
-      <AnimatePresence>
-        {editingTeacher && (
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm"
-            onClick={() => setEditingTeacher(null)}
-          >
-            <motion.div
-              initial={{ scale: 0.9, opacity: 0 }}
-              animate={{ scale: 1, opacity: 1 }}
-              exit={{ scale: 0.9, opacity: 0 }}
-              className="bg-white border border-gray-200 rounded-2xl p-6 w-full max-w-md shadow-2xl"
-              onClick={(e) => e.stopPropagation()}
+      {/* Add teacher */}
+      <Modal
+        open={addOpen}
+        onClose={() => setAddOpen(false)}
+        dismissible={!saving}
+        icon={UserPlus}
+        title="Add teacher"
+        description="Add a permanent department teacher."
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setAddOpen(false)} disabled={saving}>Cancel</Button>
+            <Button type="submit" form="add-teacher-form" loading={saving}>Add teacher</Button>
+          </>
+        }
+      >
+        <form id="add-teacher-form" onSubmit={handleAdd} className="space-y-4">
+          {formError && <Alert tone="danger">{formError}</Alert>}
+          <PhotoField
+            name={formData.full_name}
+            value={formData.photo_url}
+            onChange={(photo_url) => setFormData((prev) => ({ ...prev, photo_url }))}
+            onError={setFormError}
+          />
+          <Input
+            label="Full name"
+            required
+            value={formData.full_name}
+            onChange={(e) => setFormData({ ...formData, full_name: e.target.value })}
+            disabled={saving}
+          />
+          <Input
+            label="Short code"
+            required
+            placeholder="MAH"
+            value={formData.short_code}
+            onChange={(e) => setFormData({ ...formData, short_code: e.target.value.toUpperCase() })}
+            disabled={saving}
+          />
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <Input
+              label="Contact no."
+              required
+              type="tel"
+              placeholder="01712345678"
+              value={formData.phone}
+              onChange={(e) => setFormData({ ...formData, phone: e.target.value })}
+              disabled={saving}
+            />
+            <Select
+              label="Designation"
+              value={formData.designation}
+              onChange={(e) => setFormData({ ...formData, designation: e.target.value as TeacherDesignation })}
+              disabled={saving}
             >
-              <div className="flex items-center justify-between mb-6">
-                <h3 className="text-lg font-semibold text-gray-900">Edit Profile</h3>
-                <button onClick={() => setEditingTeacher(null)} className="text-gray-400 hover:text-gray-600">
-                  <X className="w-5 h-5" />
-                </button>
-              </div>
+              {DESIGNATION_OPTIONS.map((d) => <option key={d.value} value={d.value}>{d.label}</option>)}
+            </Select>
+          </div>
+        </form>
+      </Modal>
 
-              <div className="space-y-4">
-                <div>
-                  <label className="block text-sm text-gray-600 mb-1">Full Name</label>
-                  <input
-                    type="text"
-                    value={editFormData.full_name}
-                    onChange={(e) => setEditFormData({ ...editFormData, full_name: e.target.value })}
-                    className="w-full px-4 py-2 rounded-lg bg-white border border-gray-200 text-gray-700 focus:outline-none focus:ring-2 focus:ring-indigo-300"
-                  />
-                </div>
-                <div>
-                  <label className="block text-sm text-gray-600 mb-1">Phone</label>
-                  <input
-                    type="text"
-                    value={editFormData.phone}
-                    onChange={(e) => setEditFormData({ ...editFormData, phone: e.target.value })}
-                    className="w-full px-4 py-2 rounded-lg bg-white border border-gray-200 text-gray-700 focus:outline-none focus:ring-2 focus:ring-indigo-300"
-                  />
-                </div>
-                <div>
-                  <label className="block text-sm text-gray-600 mb-1">Designation</label>
-                  <select
-                    value={editFormData.designation}
-                    onChange={(e) => setEditFormData({ ...editFormData, designation: e.target.value as TeacherDesignation })}
-                    className="w-full px-4 py-2 rounded-lg bg-white border border-gray-200 text-gray-700 focus:outline-none focus:ring-2 focus:ring-indigo-300"
-                  >
-                    <option value="LECTURER">Lecturer</option>
-                    <option value="ASSISTANT_PROFESSOR">Assistant Professor</option>
-                    <option value="ASSOCIATE_PROFESSOR">Associate Professor</option>
-                    <option value="PROFESSOR">Professor</option>
-                  </select>
-                </div>
-              </div>
-
-              <div className="flex gap-3 mt-6">
-                <button
-                  onClick={() => setEditingTeacher(null)}
-                  className="flex-1 px-4 py-2 rounded-full border border-gray-200 text-gray-600 hover:bg-gray-50 transition-colors"
-                >
-                  Cancel
-                </button>
-                <button
-                  onClick={handleUpdateProfile}
-                  disabled={loading}
-                  className="flex-1 px-4 py-2 rounded-full bg-indigo-600 text-white flex items-center justify-center gap-2 disabled:opacity-50"
-                >
-                  {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Check className="w-4 h-4" />}
-                  Save Changes
-                </button>
-              </div>
-            </motion.div>
-          </motion.div>
-        )}
-      </AnimatePresence>
-
-      {/* Password Popup Modal */}
-      <AnimatePresence>
-        {passwordPopup.show && (
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm"
-            onClick={() => setPasswordPopup({ show: false, password: '', teacherName: '' })}
+      {/* Edit profile */}
+      <Modal
+        open={editingTeacher !== null}
+        onClose={() => setEditingTeacher(null)}
+        dismissible={!saving}
+        title="Edit profile"
+        description={editingTeacher?.teacher_uid}
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setEditingTeacher(null)} disabled={saving}>Cancel</Button>
+            <Button type="submit" form="edit-teacher-form" loading={saving}>Save changes</Button>
+          </>
+        }
+      >
+        <form id="edit-teacher-form" onSubmit={handleUpdateProfile} className="space-y-4">
+          {formError && <Alert tone="danger">{formError}</Alert>}
+          <PhotoField
+            name={editFormData.full_name}
+            value={editFormData.photo_url}
+            onChange={(photo_url) => setEditFormData((prev) => ({ ...prev, photo_url }))}
+            onError={setFormError}
+          />
+          <Input
+            label="Full name"
+            required
+            value={editFormData.full_name}
+            onChange={(e) => setEditFormData({ ...editFormData, full_name: e.target.value })}
+          />
+          <Input
+            label="Short code"
+            required
+            value={editFormData.short_code}
+            onChange={(e) => setEditFormData({ ...editFormData, short_code: e.target.value.toUpperCase() })}
+          />
+          <Input
+            label="Contact no."
+            required
+            type="tel"
+            value={editFormData.phone}
+            onChange={(e) => setEditFormData({ ...editFormData, phone: e.target.value })}
+          />
+          <Select
+            label="Designation"
+            value={editFormData.designation}
+            onChange={(e) => setEditFormData({ ...editFormData, designation: e.target.value as TeacherDesignation })}
           >
-            <motion.div
-              initial={{ scale: 0.9, opacity: 0 }}
-              animate={{ scale: 1, opacity: 1 }}
-              exit={{ scale: 0.9, opacity: 0 }}
-              className="bg-white border border-gray-200 rounded-2xl p-6 w-full max-w-sm shadow-2xl"
-              onClick={(e) => e.stopPropagation()}
-            >
-              <div className="flex items-center justify-between mb-4">
-                <h3 className="text-lg font-semibold text-gray-900">New Password</h3>
-                <button
-                  onClick={() => setPasswordPopup({ show: false, password: '', teacherName: '' })}
-                  className="text-gray-400 hover:text-gray-600"
-                >
-                  <X className="w-5 h-5" />
-                </button>
-              </div>
+            {DESIGNATION_OPTIONS.map((d) => <option key={d.value} value={d.value}>{d.label}</option>)}
+          </Select>
+        </form>
+      </Modal>
 
-              <p className="text-gray-500 text-sm mb-2">
-                Password for <span className="text-gray-900 font-medium">{passwordPopup.teacherName}</span>
-              </p>
-
-              <div className="bg-gray-50 border border-gray-200 rounded-lg p-4 mb-3 flex items-center justify-between">
-                <span className="font-mono text-2xl tracking-widest text-indigo-600">{passwordPopup.password}</span>
-              </div>
-
-              <p className="text-amber-600 text-xs mb-4">
-                ⚠ This is a NEW password. The old password has been replaced.
-              </p>
-
-              <button
-                onClick={() => {
-                  navigator.clipboard.writeText(passwordPopup.password);
-                  setSuccess('Password copied to clipboard!');
-                  setTimeout(() => setSuccess(null), 2000);
-                  setPasswordPopup({ show: false, password: '', teacherName: '' });
-                }}
-                className="w-full px-4 py-2 rounded-full bg-indigo-600 text-white flex items-center justify-center gap-2"
-              >
-                <Key className="w-4 h-4" />
-                Copy to Clipboard
-              </button>
-            </motion.div>
-          </motion.div>
-        )}
-      </AnimatePresence>
-
-      {/* Bulk Upload Modal */}
       <FileUploadModal
         show={showUpload}
         onClose={() => setShowUpload(false)}
         onImportComplete={loadTeachers}
         config={teacherUploadConfig}
       />
+    </div>
+  );
+}
 
+/** Teacher photo shown on the faculty card and on the TV Faculty Info panel. Saved with the form. */
+function PhotoField({ name, value, onChange, onError }: {
+  name: string;
+  value: string;
+  onChange: (url: string) => void;
+  onError: (message: string | null) => void;
+}) {
+  const inputRef = useRef<HTMLInputElement>(null);
+  const [uploading, setUploading] = useState(false);
+
+  const upload = async (file: File | undefined) => {
+    if (!file) return;
+    setUploading(true);
+    onError(null);
+    try {
+      onChange(await uploadTeacherPhoto(file));
+    } catch (error) {
+      onError(error instanceof Error ? error.message : 'Photo upload failed');
+    } finally {
+      setUploading(false);
+      if (inputRef.current) inputRef.current.value = '';
+    }
+  };
+
+  return (
+    <div className="flex items-center gap-4">
+      <Avatar name={name} src={value || null} size="lg" className="!h-20 !w-20 text-xl" />
+      <div className="min-w-0 space-y-2">
+        <p className="text-[13px] font-medium text-ink">Photo</p>
+        <div className="flex flex-wrap gap-2">
+          <Button variant="secondary" size="sm" icon={ImageUp} loading={uploading} onClick={() => inputRef.current?.click()}>
+            {value ? 'Change photo' : 'Add photo'}
+          </Button>
+          {value && (
+            <Button variant="ghost" size="sm" icon={Trash2} onClick={() => onChange('')} disabled={uploading}>
+              Remove
+            </Button>
+          )}
+        </div>
+        <p className="text-xs text-ink-subtle">JPG, PNG or WebP up to 5 MB. Shown on the TV Faculty Info panel.</p>
+        <input
+          ref={inputRef}
+          type="file"
+          accept="image/jpeg,image/png,image/webp"
+          className="sr-only"
+          tabIndex={-1}
+          aria-hidden
+          onChange={(event) => void upload(event.target.files?.[0])}
+        />
+      </div>
     </div>
   );
 }

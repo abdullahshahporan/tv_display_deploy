@@ -70,6 +70,7 @@ export interface UploadEntityConfig {
  */
 export interface BulkImportResult {
   inserted: number;
+  updated?: number;
   skipped: number;
   errors: string[];
   /** Optional: resources auto-created by the import */

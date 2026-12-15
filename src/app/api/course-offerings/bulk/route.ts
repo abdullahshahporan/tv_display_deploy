@@ -12,16 +12,11 @@ import { getSupabaseAdmin, isSupabaseAdminConfigured } from '@/lib/supabaseAdmin
 
 interface BulkAllocationItem {
   course_code: string;
-  teacher_name: string;
-  term?: string;
-  session?: string;
-  section?: string;
-}
-
-function resolveSession(provided?: string): string {
-  if (provided) return provided;
-  const currentYear = new Date().getFullYear();
-  return `${currentYear - 1}-${currentYear}`;
+  teacher_code: string;
+  teacher_type?: string;
+  term: string;
+  session: string;
+  section: string;
 }
 
 export async function POST(request: NextRequest) {
@@ -45,17 +40,30 @@ export async function POST(request: NextRequest) {
     let skipped = 0;
 
     // Pre-validate
-    const validItems: (BulkAllocationItem & { _code: string; _teacherName: string })[] = [];
+    const validItems: (BulkAllocationItem & { _code: string; _teacherCodes: string[]; _teacherType: string })[] = [];
     for (const item of items) {
-      if (!item.course_code || !item.teacher_name) {
-        errors.push('Skipping: missing course code or teacher name');
+      const code = String(item.course_code || '').trim().toUpperCase();
+      const teacherCodes = [...new Set(String(item.teacher_code || '').split('/').map(value => value.trim().toUpperCase()).filter(Boolean))];
+      const teacherType = String(item.teacher_type || 'DEPARTMENT').trim().toUpperCase();
+      if (!code || teacherCodes.length === 0 || teacherCodes.length > 2 ||
+          !['DEPARTMENT', 'VISITING'].includes(teacherType) ||
+          (teacherType === 'VISITING' && teacherCodes.length !== 1) ||
+          teacherCodes.some(value => !/^[A-Z0-9]{1,12}$/.test(value)) ||
+          !/^[1-4]-[12]$/.test(String(item.term || '').trim()) ||
+          !/^\d{4}-\d{4}$/.test(String(item.session || '').trim()) ||
+          !/^[A-Z]$/.test(String(item.section || '').trim().toUpperCase())) {
+        errors.push(`Skipping ${code || 'row'}: course, one or two teacher codes, term, session and section are required`);
         skipped++;
         continue;
       }
       validItems.push({
         ...item,
-        _code: item.course_code.trim().toUpperCase(),
-        _teacherName: item.teacher_name.trim(),
+        _code: code,
+        _teacherCodes: teacherCodes,
+        _teacherType: teacherType,
+        term: item.term.trim(),
+        session: item.session.trim(),
+        section: item.section.trim().toUpperCase(),
       });
     }
 
@@ -65,47 +73,32 @@ export async function POST(request: NextRequest) {
 
     // Batch lookup: courses by code
     const uniqueCodes = [...new Set(validItems.map(v => v._code))];
-    const { data: courseRows } = await db
+    const { data: courseRows, error: courseError } = await db
       .from('courses')
       .select('id, code')
       .in('code', uniqueCodes);
+    if (courseError) throw courseError;
 
     const courseMap = new Map((courseRows || []).map(c => [c.code, c.id]));
 
-    // Batch lookup: all teachers (needed for name matching)
-    const { data: teacherRows } = await db
+    // Batch lookup: active teachers. `is_active` lives on profiles, not teachers.
+    const { data: teacherRows, error: teacherError } = await db
       .from('teachers')
-      .select('user_id, full_name')
-      .eq('is_active', true);
+      .select('user_id, teacher_uid, department, profiles!inner(is_active)')
+      .eq('profiles.is_active', true)
+      .neq('department', 'External');
+    if (teacherError) throw teacherError;
 
-    // Build a teacher name → user_id lookup
-    const teacherByExactName = new Map<string, string>();
-    const allTeachers = teacherRows || [];
-    for (const t of allTeachers) {
-      teacherByExactName.set(t.full_name.toLowerCase(), t.user_id);
-    }
-
-    function findTeacher(name: string): string | null {
-      const lower = name.toLowerCase();
-      // 1. Exact
-      const exact = teacherByExactName.get(lower);
-      if (exact) return exact;
-      // 2. Partial
-      for (const t of allTeachers) {
-        if (t.full_name.toLowerCase().includes(lower) || lower.includes(t.full_name.toLowerCase())) {
-          return t.user_id;
-        }
-      }
-      return null;
-    }
+    const teacherByCode = new Map((teacherRows || []).map(t => [String(t.teacher_uid).toUpperCase(), String(t.user_id)]));
 
     // Batch lookup: existing offerings
-    const { data: existingOfferings } = await db
+    const { data: existingOfferings, error: offeringError } = await db
       .from('course_offerings')
-      .select('id, course_id, teacher_user_id');
+      .select('id, course_id, teacher_user_id, external_teacher_name, term, session');
+    if (offeringError) throw offeringError;
 
     const offeringSet = new Set(
-      (existingOfferings || []).map(o => `${o.course_id}:${o.teacher_user_id}`),
+      (existingOfferings || []).map(o => `${o.course_id}:${o.teacher_user_id || String(o.external_teacher_name || '').toUpperCase()}:${o.term}:${o.session}`),
     );
 
     // Resolve & filter
@@ -118,40 +111,34 @@ export async function POST(request: NextRequest) {
         continue;
       }
 
-      const teacherUserId = findTeacher(item._teacherName);
-      if (!teacherUserId) {
-        errors.push(`Teacher "${item._teacherName}" not found in database`);
+      const resolved = item._teacherCodes.map(code => ({ code, teacherUserId: item._teacherType === 'DEPARTMENT' ? (teacherByCode.get(code) || null) : null }));
+      if (item._teacherType === 'DEPARTMENT' && resolved.some(teacher => !teacher.teacherUserId)) {
+        errors.push(`${item._code}: department teacher code not found. Import Teacher Info CSV first.`);
+        skipped += resolved.length;
+        continue;
+      }
+      if (item._teacherType === 'VISITING' && teacherByCode.has(resolved[0].code)) {
+        errors.push(`${item._code}: ${resolved[0].code} is a department teacher code, not a visiting code.`);
         skipped++;
         continue;
       }
-
-      const key = `${courseId}:${teacherUserId}`;
-      if (offeringSet.has(key)) {
-        skipped++;
-        continue;
-      }
-      offeringSet.add(key);
-
-      // Resolve term from course code if not provided
-      let resolvedTerm = item.term;
-      if (!resolvedTerm) {
-        const match = item._code.match(/\d/);
-        if (match) {
-          const year = Math.min(parseInt(match[0]), 4);
-          resolvedTerm = `${year}-1`;
+      for (const teacher of resolved) {
+        const key = `${courseId}:${teacher.teacherUserId || teacher.code}:${item.term}:${item.session}`;
+        if (offeringSet.has(key)) {
+          skipped++;
+          continue;
         }
-        resolvedTerm = resolvedTerm || '1-1';
+        offeringSet.add(key);
+        newOfferings.push({
+          course_id: courseId,
+          teacher_user_id: teacher.teacherUserId,
+          external_teacher_name: teacher.teacherUserId ? null : teacher.code,
+          term: item.term,
+          session: item.session,
+          section: item.section,
+          is_active: true,
+        });
       }
-
-      const insertData: Record<string, unknown> = {
-        course_id: courseId,
-        teacher_user_id: teacherUserId,
-        term: resolvedTerm,
-        session: resolveSession(item.session),
-      };
-      if (item.section) insertData.section = item.section;
-
-      newOfferings.push(insertData);
     }
 
     let inserted = 0;

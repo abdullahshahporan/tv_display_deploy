@@ -1,6 +1,7 @@
 import {
   app,
   BrowserWindow,
+  desktopCapturer,
   ipcMain,
   Menu,
   nativeImage,
@@ -37,6 +38,7 @@ const gotSingleInstanceLock = app.requestSingleInstanceLock();
 if (!gotSingleInstanceLock) app.quit();
 
 const isDev = !app.isPackaged;
+const backgroundLaunch = process.argv.includes('--background');
 const rendererUrl = process.env.TV_PLAYER_DEV_URL || 'http://127.0.0.1:5173';
 const configManager = new DisplayConfigManager();
 const snapshotStore = new SnapshotStore();
@@ -53,6 +55,49 @@ let displayChangeTimer: ReturnType<typeof setTimeout> | null = null;
 let powerSaveBlockerId: number | null = null;
 let lastMappingIssues: Record<string, string | null> = {};
 
+// ── Screen sharing: a TV shows a live window or screen of this PC instead of its content ──
+interface ScreenShare { sourceId: string; name: string; status: 'starting' | 'live' }
+const screenShares = new Map<string, ScreenShare>();
+const shareErrors = new Map<string, string>();
+const SHARE_SOURCE_ID = /^(window|screen):[\w:.-]{1,80}$/;
+
+function pushScreenShare(target: string): void {
+  const win = tvWindows.get(target);
+  const share = screenShares.get(target);
+  if (win && !win.isDestroyed()) {
+    win.webContents.send('screen-share', share ? { sourceId: share.sourceId, name: share.name } : null);
+  }
+}
+
+function stopScreenShare(target: string, error?: string): void {
+  screenShares.delete(target);
+  if (error) shareErrors.set(target, error);
+  pushScreenShare(target);
+}
+
+/** Windows and screens the officer can send to a TV. TV windows and TV screens are left out (no mirror loop). */
+async function listShareSources() {
+  const tvDisplayIds = new Set(
+    Object.values(configManager.load().assignments)
+      .map((assignment) => assignment.displayId)
+      .filter((id): id is number => id !== null)
+      .map(String),
+  );
+  const sources = await desktopCapturer.getSources({
+    types: ['window', 'screen'],
+    thumbnailSize: { width: 400, height: 225 },
+  });
+  return sources
+    .filter((source) => !source.name.startsWith('TV Player'))
+    .filter((source) => !(source.id.startsWith('screen:') && tvDisplayIds.has(source.display_id)))
+    .map((source) => ({
+      id: source.id,
+      name: source.name,
+      kind: source.id.startsWith('screen:') ? 'screen' as const : 'window' as const,
+      thumbnail: source.thumbnail.isEmpty() ? null : source.thumbnail.toDataURL(),
+    }));
+}
+
 function loadWindowContent(win: BrowserWindow, hashPath: string): Promise<void> {
   if (isDev) return win.loadURL(`${rendererUrl}/#${hashPath}`);
   return win.loadFile(path.join(__dirname, '../dist/index.html'), { hash: hashPath });
@@ -66,6 +111,14 @@ function secureWindow(win: BrowserWindow): void {
   });
 }
 
+function bindDisplayOffShortcut(win: BrowserWindow): void {
+  win.webContents.on('before-input-event', (event, input) => {
+    if (input.type !== 'keyDown' || !input.control || input.alt || input.meta || input.shift || input.key.toLowerCase() !== 'k') return;
+    event.preventDefault();
+    turnOffTvDisplay();
+  });
+}
+
 function baseWebPreferences(): Electron.WebPreferences {
   return {
     preload: path.join(__dirname, 'preload.js'),
@@ -75,7 +128,7 @@ function baseWebPreferences(): Electron.WebPreferences {
   };
 }
 
-function createControlWindow(): void {
+function createControlWindow(showOnReady = true): void {
   if (controlWindow && !controlWindow.isDestroyed()) return;
   const primary = screen.getPrimaryDisplay();
   const win = new BrowserWindow({
@@ -93,7 +146,8 @@ function createControlWindow(): void {
   });
   controlWindow = win;
   secureWindow(win);
-  win.once('ready-to-show', () => win.show());
+  bindDisplayOffShortcut(win);
+  if (showOnReady) win.once('ready-to-show', () => win.show());
   win.on('close', (event) => {
     if (!appQuitting) {
       event.preventDefault();
@@ -144,6 +198,7 @@ function createTvWindow(target: string, display: Electron.Display): BrowserWindo
   });
 
   secureWindow(win);
+  bindDisplayOffShortcut(win);
   win.once('ready-to-show', () => {
     restartAttempts.set(target, 0);
     win.show();
@@ -152,7 +207,7 @@ function createTvWindow(target: string, display: Electron.Display): BrowserWindo
     if (!appQuitting && !closingTvWindows) event.preventDefault();
   });
   win.on('leave-full-screen', () => {
-    if (!appQuitting) win.setFullScreen(true);
+    if (!appQuitting && tvWindowsEnabled && !win.isDestroyed()) win.setFullScreen(true);
   });
   win.webContents.on('render-process-gone', (_event, details) => {
     console.error(`${target} renderer exited:`, details.reason);
@@ -195,23 +250,11 @@ function exactFingerprintMatch(
   if (!fingerprint) return true;
   const current = fingerprintFor(display);
   return (
+    fingerprint.wasPrimary === current.wasPrimary &&
     current.label === fingerprint.label &&
     current.width === fingerprint.width &&
     current.height === fingerprint.height &&
     Math.abs(current.scaleFactor - fingerprint.scaleFactor) < 0.01
-  );
-}
-
-function geometryScore(fingerprint: DisplayFingerprint, display: Electron.Display): number {
-  const current = fingerprintFor(display);
-  const labelPenalty = current.label === fingerprint.label ? 0 : 10_000;
-  return (
-    labelPenalty +
-    Math.abs(current.width - fingerprint.width) +
-    Math.abs(current.height - fingerprint.height) +
-    Math.abs(current.scaleFactor - fingerprint.scaleFactor) * 100 +
-    Math.abs(current.lastBounds.x - fingerprint.lastBounds.x) / 10 +
-    Math.abs(current.lastBounds.y - fingerprint.lastBounds.y) / 10
   );
 }
 
@@ -230,13 +273,15 @@ function resolveDisplayMapping(): Map<string, Electron.Display | null> {
 
     if (assignment.displayId !== null) {
       const exact = displays.find((display) => display.id === assignment.displayId);
-      if (exact && exactFingerprintMatch(assignment.fingerprint, exact) && !usedIds.has(exact.id)) {
+      if (exact && (assignment.fingerprint || exact.id !== primary.id) &&
+          exactFingerprintMatch(assignment.fingerprint, exact) && !usedIds.has(exact.id)) {
         matched = exact;
       }
     }
 
     if (!matched && assignment.fingerprint) {
-      const candidates = displays.filter((display) => !usedIds.has(display.id));
+      const candidates = displays.filter((display) => !usedIds.has(display.id) &&
+        (assignment.fingerprint?.wasPrimary || display.id !== primary.id));
       const strong = candidates.filter((display) => {
         const current = fingerprintFor(display);
         return (
@@ -248,13 +293,6 @@ function resolveDisplayMapping(): Map<string, Electron.Display | null> {
       });
       if (strong.length === 1) {
         matched = strong[0];
-      } else if (strong.length === 0 && candidates.length > 0) {
-        const ranked = candidates
-          .map((display) => ({ display, score: geometryScore(assignment.fingerprint!, display) }))
-          .sort((a, b) => a.score - b.score);
-        if (ranked[0].score < 12_000 && (!ranked[1] || ranked[1].score - ranked[0].score > 50)) {
-          matched = ranked[0].display;
-        }
       }
     }
 
@@ -274,24 +312,6 @@ function resolveDisplayMapping(): Map<string, Electron.Display | null> {
       result.set(target, null);
       issues[target] = assignment.displayId === null ? 'unmapped' : 'saved-display-unavailable';
     }
-  }
-
-  const availableExternal = displays
-    .filter((display) => display.id !== primary.id && !usedIds.has(display.id))
-    .sort((a, b) => a.bounds.x - b.bounds.x || a.bounds.y - b.bounds.y || a.id - b.id);
-  for (const target of config.activeTargets) {
-    if (result.get(target) || availableExternal.length === 0) continue;
-    const assignment = config.assignments[target];
-    if (assignment?.displayId !== null && assignment?.fingerprint) continue;
-    const display = availableExternal.shift()!;
-    usedIds.add(display.id);
-    result.set(target, display);
-    issues[target] = 'auto-assigned';
-    config.assignments[target] = {
-      displayId: display.id,
-      fingerprint: fingerprintFor(display),
-    };
-    changed = true;
   }
 
   lastMappingIssues = issues;
@@ -317,6 +337,16 @@ function closeTvWindow(target: string): void {
 
 function closeAllTvWindows(): void {
   for (const target of [...tvWindows.keys()]) closeTvWindow(target);
+}
+
+function turnOffTvDisplay(): void {
+  if (tvWindows.size === 0) return;
+  tvWindowsEnabled = false;
+  closeAllTvWindows();
+  updatePowerPreferences();
+  createControlWindow();
+  controlWindow?.show();
+  controlWindow?.focus();
 }
 
 function reconcileTvWindows(): void {
@@ -361,7 +391,11 @@ function updatePowerPreferences(): void {
     powerSaveBlocker.stop(powerSaveBlockerId);
     powerSaveBlockerId = null;
   }
-  app.setLoginItemSettings({ openAtLogin: config.launchAtLogin });
+  if (app.isPackaged) app.setLoginItemSettings({
+    openAtLogin: config.launchAtLogin,
+    path: app.getPath('exe'),
+    args: ['--background'],
+  });
 }
 
 function scheduleDisplayReconcile(): void {
@@ -546,13 +580,72 @@ function setupIPC(): void {
     try {
       assertTrustedSender(event);
       if (!Array.isArray(urls)) throw new Error('Media URLs must be an array.');
-      await mediaCache.retainAndPrefetch(
-        urls.filter((url): url is string => typeof url === 'string'),
-      );
+      const retained = snapshotStore.listMeta().flatMap(meta => {
+        const snapshot = snapshotStore.load(meta.target);
+        const content = snapshot?.content as { events?: { image_url?: string; speaker_image_url?: string }[]; faculty?: { photoUrl?: string | null }[] } | undefined;
+        return [
+          ...(content?.events || []).flatMap(item => [item.image_url, item.speaker_image_url]),
+          ...(content?.faculty || []).map(member => member.photoUrl),
+        ];
+      }).filter((url): url is string => typeof url === 'string' && !/\.(mp4|webm)(?:[?#]|$)/i.test(url));
+      await mediaCache.retainAndPrefetch([...retained, ...urls.filter((url): url is string => typeof url === 'string')]);
       return { success: true, stats: mediaCache.getStats() };
     } catch (error) {
       return { success: false, error: error instanceof Error ? error.message : String(error) };
     }
+  });
+
+  ipcMain.handle('list-share-sources', async (event) => {
+    try {
+      assertTrustedSender(event);
+      return { success: true, sources: await listShareSources() };
+    } catch (error) {
+      return { success: false, error: error instanceof Error ? error.message : String(error) };
+    }
+  });
+
+  ipcMain.handle('start-screen-share', async (event, target: unknown, sourceId: unknown) => {
+    try {
+      assertTrustedSender(event);
+      if (typeof target !== 'string' || !configManager.load().activeTargets.includes(target)) throw new Error('Unknown TV.');
+      if (typeof sourceId !== 'string' || !SHARE_SOURCE_ID.test(sourceId)) throw new Error('Invalid window or screen.');
+      const source = (await listShareSources()).find((candidate) => candidate.id === sourceId);
+      if (!source) throw new Error('That window or screen is no longer available. Refresh the list.');
+      if (!tvWindows.get(target)) throw new Error(`${target} is not open. Map it to a display first.`);
+      shareErrors.delete(target);
+      screenShares.set(target, { sourceId, name: source.name, status: 'starting' });
+      pushScreenShare(target);
+      return { success: true };
+    } catch (error) {
+      return { success: false, error: error instanceof Error ? error.message : String(error) };
+    }
+  });
+
+  ipcMain.handle('stop-screen-share', (event, target: unknown) => {
+    assertTrustedSender(event);
+    if (typeof target === 'string') {
+      shareErrors.delete(target);
+      stopScreenShare(target);
+    }
+    return { success: true };
+  });
+
+  ipcMain.handle('get-screen-share', (event, target: unknown) => {
+    assertTrustedSender(event);
+    const share = typeof target === 'string' ? screenShares.get(target) : undefined;
+    return share ? { sourceId: share.sourceId, name: share.name } : null;
+  });
+
+  // The TV window reports whether capture started, failed, or the shared window closed.
+  ipcMain.handle('report-screen-share', (event, target: unknown, sourceId: unknown, status: unknown, message: unknown) => {
+    assertTrustedSender(event);
+    if (typeof target !== 'string') return { success: false };
+    const share = screenShares.get(target);
+    if (!share || share.sourceId !== sourceId) return { success: true }; // stale report from an earlier share
+    if (status === 'live') share.status = 'live';
+    else if (status === 'ended') stopScreenShare(target, `${share.name} was closed, so ${target} went back to its normal display.`);
+    else if (status === 'error') stopScreenShare(target, typeof message === 'string' && message ? message.slice(0, 200) : 'Capture failed.');
+    return { success: true };
   });
 
   ipcMain.handle('get-app-status', (event) => {
@@ -571,21 +664,31 @@ function setupIPC(): void {
       mediaCache: mediaCache.getStats(),
       preventDisplaySleep: config.preventDisplaySleep,
       launchAtLogin: config.launchAtLogin,
+      screenShares: Object.fromEntries(config.activeTargets.map((target) => {
+        const share = screenShares.get(target);
+        return [target, {
+          name: share?.name ?? null,
+          status: share?.status ?? 'off',
+          error: shareErrors.get(target) ?? null,
+        }];
+      })),
     };
   });
 }
 
 if (gotSingleInstanceLock) {
-  app.on('second-instance', () => {
+  app.on('second-instance', (_event, commandLine) => {
+    if (commandLine.includes('--background')) return;
     createControlWindow();
     controlWindow?.show();
     controlWindow?.focus();
   });
 
   app.whenReady().then(() => {
+    if (app.isPackaged) configManager.enableLoginAtStartupOnce();
     mediaCache.registerProtocol();
     setupIPC();
-    createControlWindow();
+    createControlWindow(!backgroundLaunch);
     reconcileTvWindows();
     createTray();
     updatePowerPreferences();
@@ -602,4 +705,4 @@ app.on('before-quit', () => {
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit();
 });
-app.on('activate', createControlWindow);
+app.on('activate', () => createControlWindow());

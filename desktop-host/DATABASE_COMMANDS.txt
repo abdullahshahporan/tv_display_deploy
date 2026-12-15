@@ -1,13 +1,34 @@
 KUET CSE Windows installation and database update
 =================================================
 
-1. Install "KUET CSE Interface Setup 1.0.1.exe".
+Read REQUIREMENTS.txt first. Both installers check Windows 10/11 x64 and
+prepare the Microsoft Visual C++ x64 runtime before installing the apps.
+
+1. Install "KUET CSE Interface Setup <version>.exe".
 2. Open "KUET CSE Interface" once. It creates a new local PostgreSQL
-   database and tables automatically. No Docker, Node.js, or internet is
-   required on the installed PC.
-3. Install "TV Player Setup 1.1.0.exe" on the SAME Windows PC. Set the TV
+   database and tables automatically. Node.js and PostgreSQL are bundled;
+   Docker is not needed.
+3. Install "TV Player Setup <version>.exe" on the SAME Windows PC. Set the TV
    as an extended display in Windows settings, then map it in TV Player.
    The player reads http://127.0.0.1:3000 from the Interface app.
+   Press Ctrl+K while TV Player is focused to turn off the full-screen TV
+   display. The Control Panel remains available to open it again.
+
+At Windows sign-in, the Interface starts its database and dashboard service
+silently on http://127.0.0.1:3000. It does not open the dashboard window.
+Open its shortcut or system-tray menu whenever you need the dashboard.
+TV Player also starts at sign-in. It keeps the Control Panel hidden and opens
+TV windows only on saved display mappings. If a mapped display is missing,
+the player waits in the system tray and opens that TV window when Windows
+detects the display. Open the TV Player Control Panel from its tray icon to
+change mappings. On an existing installation, open each new app once after
+upgrading so Windows receives its updated sign-in launch setting.
+
+Both installers check the Microsoft Visual C++ x64 runtime before installing.
+If it is missing or too old, they download the signed runtime from Microsoft,
+request Windows administrator approval for that prerequisite, install it,
+and then continue. Internet is needed only for this first-time prerequisite
+download. If the runtime is already installed, no download is needed.
 
 Database update command (PowerShell)
 ------------------------------------

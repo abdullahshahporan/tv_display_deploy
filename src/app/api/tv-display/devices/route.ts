@@ -13,7 +13,7 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({ error: 'Invalid TV target.' }, { status: 400 });
   }
   let query = cms.client.from('cms_tv_devices')
-    .select('id,name,label,location,is_active,show_room_schedule,created_at,updated_at')
+    .select('id,name,label,location,is_active,show_room_schedule,show_faculty_info,created_at,updated_at')
     .eq('is_active', true)
     .order('name', { ascending: true });
   if (name) query = query.eq('name', name);

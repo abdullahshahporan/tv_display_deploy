@@ -1,8 +1,7 @@
 import { useEffect, useState, useCallback, useRef } from 'react';
 import {
   Monitor, Wifi, WifiOff, Settings2, Tv, RefreshCw,
-  Layout, Save, X, Play, ChevronRight, Info,
-  GraduationCap,
+  Layout, Save, X, Play, ChevronRight, Info, Cast,
 } from 'lucide-react';
 import {
   supabase,
@@ -14,6 +13,8 @@ import {
   type CmsTvEvent,
   type CmsTvDevice,
 } from '../lib/supabase';
+import kuetCrest from '../assets/kuet-crest.png';
+import ScreenSharePanel from '../components/ScreenSharePanel';
 
 export default function ControlPage() {
   const [displays, setDisplays] = useState<DisplayInfo[]>([]);
@@ -231,8 +232,8 @@ export default function ControlPage() {
       {/* ── Premium Header ── */}
       <header className="ctrl-header">
         <h1>
-          <span className="header-icon">
-            <GraduationCap className="w-5 h-5 text-white" />
+          <span className="header-icon" style={{ background: '#ffffff' }}>
+            <img src={kuetCrest} alt="KUET" className="w-6 h-6 object-contain" />
           </span>
           <span>
             <span style={{ color: '#ffc107', textShadow: '0 0 16px rgba(255,193,7,0.3)' }}>KUET</span>
@@ -304,6 +305,15 @@ export default function ControlPage() {
           </div>
         </section>
 
+        {/* ── Screen sharing ── */}
+        <section className="ctrl-section">
+          <h2>
+            <Cast className="w-3.5 h-3.5" />
+            Screen Sharing
+          </h2>
+          <ScreenSharePanel tvNames={tvNames} status={status} onChanged={refreshDisplays} showMessage={showMessage} />
+        </section>
+
         {/* ── Display Mapping ── */}
         <section className="ctrl-section">
           <h2>
@@ -351,7 +361,7 @@ export default function ControlPage() {
                         })
                       }
                     >
-                      <option value="">Auto-detect</option>
+                      <option value="">Not mapped (wait)</option>
                       {displays.map((d) => (
                         <option key={d.id} value={d.id}>
                           {d.isPrimary ? 'Primary (control display — use with caution)' : 'External'} —{' '}
@@ -466,8 +476,8 @@ export default function ControlPage() {
               closed.
             </li>
             <li>
-              Content is updated in real-time from the admin panel via
-              Supabase.
+              Screens read the local KUET CSE Interface about once a minute and
+              keep the last good copy for offline use.
             </li>
             <li>
               If a TV is disconnected, use &quot;Reopen TV Windows&quot; after

@@ -8,11 +8,12 @@
 // ==========================================
 
 import React, { useRef, useState, useCallback, useMemo } from 'react';
-import { motion } from 'framer-motion';
-import {
-  X, Upload, FileSpreadsheet, Loader2, AlertCircle,
-  CheckCircle2, Download, Trash2,
-} from 'lucide-react';
+import { Upload, FileSpreadsheet, LoaderCircle, CheckCircle2, Download, Trash2, KeyRound } from 'lucide-react';
+import { Button, IconButton } from '@/components/ui/Button';
+import { Alert } from '@/components/ui/Feedback';
+import { Select } from '@/components/ui/Form';
+import { Modal } from '@/components/ui/Modal';
+import { cn } from '@/lib/cn';
 import type { UploadEntityConfig, ParsedRecord, BulkImportResult } from './types';
 import { parseCSV } from './csvParser';
 
@@ -33,8 +34,6 @@ type Step = 'upload' | 'preview' | 'result';
 
 // ── Styles ─────────────────────────────────────────────
 
-const btnPrimary = 'px-4 py-2 bg-indigo-600 text-white rounded-lg font-medium disabled:opacity-50 transition-opacity flex items-center gap-2';
-const btnSecondary = 'px-4 py-2 border border-gray-200 text-gray-700 rounded-lg hover:bg-gray-50 transition-colors flex items-center gap-2';
 const timetableKey = (record: ParsedRecord) => `${record.term || ''}|${record.session || ''}|${record.section || ''}`;
 
 // ── Component ──────────────────────────────────────────
@@ -224,7 +223,7 @@ export default function FileUploadModal({
   // ── Template Download ──────────────────────────────
 
   const downloadTemplate = () => {
-    const blob = new Blob([config.generateTemplate()], { type: 'text/csv' });
+    const blob = new Blob(['\uFEFF', config.generateTemplate()], { type: 'text/csv;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
@@ -237,247 +236,177 @@ export default function FileUploadModal({
 
   const visibleCols = config.columns.filter((c) => !c.key.startsWith('_'));
 
-  if (!show) return null;
+  const title =
+    step === 'upload' ? `Upload ${config.entityNamePlural}` : step === 'preview' ? `Review ${config.entityNamePlural}` : 'Import results';
+
+  const footer =
+    step === 'preview' ? (
+      <>
+        <Button variant="secondary" icon={Upload} onClick={reset} disabled={importing}>Choose another file</Button>
+        <Button icon={FileSpreadsheet} onClick={handleImport} loading={importing} disabled={previewRows.length === 0}>
+          Import {previewRows.length} {config.entityNamePlural.toLowerCase()}
+        </Button>
+      </>
+    ) : step === 'result' ? (
+      <Button onClick={handleClose}>Done</Button>
+    ) : (
+      <Button variant="secondary" icon={Download} onClick={downloadTemplate}>Download CSV template</Button>
+    );
 
   return (
-    <motion.div
-      initial={{ opacity: 0 }}
-      animate={{ opacity: 1 }}
-      className="fixed inset-0 bg-black/50 backdrop-blur-sm flex items-center justify-center z-50 p-4"
-      onClick={handleClose}
+    <Modal
+      open={show}
+      onClose={handleClose}
+      dismissible={!importing}
+      icon={FileSpreadsheet}
+      size="xl"
+      title={title}
+      description={
+        config.contextFields && config.contextFields.length > 0 && !isDocumentImport
+          ? config.contextFields.map((cf) => `${cf.label}: ${cf.value}`).join(', ')
+          : undefined
+      }
+      footer={footer}
     >
-      <motion.div
-        initial={{ scale: 0.9, opacity: 0, y: 20 }}
-        animate={{ scale: 1, opacity: 1, y: 0 }}
-        transition={{ type: 'spring', damping: 25, stiffness: 300 }}
-        onClick={(e) => e.stopPropagation()}
-        className="bg-white rounded-2xl p-6 w-full max-w-3xl border border-gray-200 shadow-2xl max-h-[90vh] overflow-y-auto"
-      >
-            {/* Header */}
-            <div className="flex justify-between items-center mb-5">
-              <h2 className="text-xl font-bold text-gray-700 dark:text-white">
-                {step === 'upload' && `Upload ${config.entityNamePlural}`}
-                {step === 'preview' && `Preview ${config.entityNamePlural}`}
-                {step === 'result' && 'Import Results'}
-              </h2>
-              <button onClick={handleClose} className="p-1.5 hover:bg-gray-50 rounded-lg transition-colors">
-                <X className="w-5 h-5 text-gray-400" />
-              </button>
-            </div>
-
-            {/* Context Badge */}
-            {config.contextFields && config.contextFields.length > 0 && !isDocumentImport && (
-              <div className="text-xs text-gray-400/70 bg-gray-50 rounded-lg p-3 border border-gray-200 mb-4">
-                {config.contextFields.map((cf, i) => (
-                  <span key={cf.label}>
-                    {i > 0 && <span>&nbsp;&bull;&nbsp;</span>}
-                    {cf.label}: <span className="font-medium text-gray-700 dark:text-white">{cf.value}</span>
-                  </span>
-                ))}
-                {config.entityName === 'Routine Slot' && (
-                  <p className="mt-1">CSV uses this selection. PDF and DOCX timetables are detected from the file.</p>
-                )}
+      {step === 'upload' && (
+        <div className="space-y-4">
+          <div
+            role="button"
+            tabIndex={0}
+            onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); fileRef.current?.click(); } }}
+            onDragOver={(e) => e.preventDefault()}
+            onDrop={handleDrop}
+            onClick={() => fileRef.current?.click()}
+            className="cursor-pointer rounded-xl border-2 border-dashed border-line-strong bg-surface-muted px-6 py-10 text-center transition-colors duration-quick hover:border-brand hover:bg-brand-soft/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/50"
+          >
+            {loading ? (
+              <div className="flex flex-col items-center gap-3" role="status">
+                <LoaderCircle className="h-9 w-9 animate-spin text-brand" aria-hidden />
+                <p className="text-sm text-ink-muted">Reading file…</p>
               </div>
-            )}
-
-            {/* ── STEP: Upload ─────────────────────── */}
-            {step === 'upload' && (
-              <div className="space-y-4">
-                {/* Drop Zone */}
-                <div
-                  onDragOver={(e) => e.preventDefault()}
-                  onDrop={handleDrop}
-                  className="border-2 border-dashed border-gray-200 rounded-xl p-8 text-center hover:border-indigo-400 transition-colors cursor-pointer"
-                  onClick={() => fileRef.current?.click()}
-                >
-                  {loading ? (
-                    <div className="flex flex-col items-center gap-3">
-                      <Loader2 className="w-10 h-10 animate-spin text-indigo-500 dark:text-red-600" />
-                      <p className="text-sm text-gray-400">Parsing file...</p>
-                    </div>
-                  ) : (
-                    <>
-                      <Upload className="w-10 h-10 mx-auto text-indigo-500 dark:text-red-600 mb-3" />
-                      <p className="text-gray-700 dark:text-white font-medium">Drop file here or click to browse</p>
-                      <p className="text-xs text-gray-400 mt-1">
-                        Supports CSV, DOCX, PDF for routines
-                      </p>
-                    </>
-                  )}
-                </div>
-
-                <input
-                  ref={fileRef}
-                  type="file"
-                  accept={config.parseEndpoint ? '.csv,.docx,.pdf' : '.csv,.docx,.doc'}
-                  className="hidden"
-                  onChange={handleFileInput}
-                />
-
-                {/* Template Download */}
-                <button onClick={downloadTemplate} className={btnSecondary}>
-                  <Download className="w-4 h-4" />
-                  Download CSV Template
-                </button>
-
-                {/* Parse Errors */}
-                {parseErrors.length > 0 && (
-                  <div className="p-3 bg-red-500/10 border border-red-500/30 rounded-lg space-y-1">
-                    {parseErrors.map((err, i) => (
-                      <p key={i} className="text-sm text-red-500 flex items-start gap-2">
-                        <AlertCircle className="w-4 h-4 mt-0.5 shrink-0" />
-                        {err}
-                      </p>
-                    ))}
-                  </div>
-                )}
-              </div>
-            )}
-
-            {/* ── STEP: Preview ────────────────────── */}
-            {step === 'preview' && (
-              <div className="space-y-4">
-                <p className="text-sm text-gray-400">
-                  Found <span className="font-bold text-gray-700 dark:text-white">{parsedRecords.length}</span> {config.entityNamePlural.toLowerCase()}.
-                  {isDocumentImport ? ' Choose a timetable, then review its entries before importing.' : ' Review and remove any incorrect entries before importing.'}
+            ) : (
+              <>
+                <span className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-xl bg-brand-soft text-brand-strong">
+                  <Upload className="h-6 w-6" aria-hidden />
+                </span>
+                <p className="font-medium text-ink">Drop a file here or click to browse</p>
+                <p className="mt-1 text-sm text-ink-muted">
+                  {config.parseEndpoint ? 'CSV, DOCX or PDF' : 'CSV or DOCX'}. Start from the template for the right columns.
                 </p>
-
-                {isDocumentImport && (
-                  <label className="block text-sm font-medium text-gray-700">
-                    Timetable in file
-                    <select
-                      value={selectedTimetable}
-                      onChange={(event) => setSelectedTimetable(event.target.value)}
-                      className="mt-1 w-full rounded-lg border border-gray-200 bg-white p-2 text-gray-800"
-                    >
-                      <option value="">Choose a term, session, and section</option>
-                      {timetableGroups.map(([key, count]) => {
-                        const [term, session, section] = key.split('|');
-                        return <option key={key} value={key}>{term} • {session} • Section {section} ({count} slots)</option>;
-                      })}
-                      <option value="all">All timetables ({parsedRecords.length} slots)</option>
-                    </select>
-                  </label>
-                )}
-
-                {/* Parse warnings */}
-                {parseErrors.length > 0 && (
-                  <div className="p-2 bg-amber-500/10 border border-amber-500/30 rounded-lg">
-                    {parseErrors.map((e, i) => (
-                      <p key={i} className="text-xs text-amber-600 dark:text-amber-400">{e}</p>
-                    ))}
-                  </div>
-                )}
-
-                {/* Preview Table */}
-                <div className="overflow-x-auto max-h-64 overflow-y-auto border border-gray-200 rounded-lg">
-                  <table className="w-full text-xs">
-                    <thead className="bg-gray-50 dark:bg-white/5 sticky top-0">
-                      <tr>
-                        {visibleCols.map((col) => (
-                          <th key={col.key} className="p-2 text-left text-gray-700 dark:text-white/70">{col.label}</th>
-                        ))}
-                        <th className="p-2"></th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {previewRows.map(({ record: rec, index: i }) => (
-                        <tr key={i} className="border-t border-gray-200 hover:bg-gray-50/50">
-                          {visibleCols.map((col) => (
-                            <td key={col.key} className="p-2 text-gray-700 dark:text-white">
-                              {config.entityName === 'Routine Slot' ? (
-                                <input
-                                  aria-label={`${col.label} row ${i + 1}`}
-                                  value={rec[col.key] ?? ''}
-                                  onChange={(event) => setParsedRecords((previous) => previous.map((item, index) =>
-                                    index === i ? { ...item, [col.key]: event.target.value } : item))}
-                                  className="min-w-24 w-full rounded border border-gray-200 bg-white px-1 py-1 text-gray-800"
-                                />
-                              ) : (rec[col.key] || '—')}
-                            </td>
-                          ))}
-                          <td className="p-2">
-                            <button onClick={() => removeRecord(i)} className="text-red-400 hover:text-red-300">
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-
-                {/* Actions */}
-                <div className="flex gap-3 justify-end">
-                  <button onClick={reset} className={btnSecondary}>
-                    <Upload className="w-4 h-4" />
-                    Re-upload
-                  </button>
-                  <button
-                    onClick={handleImport}
-                    disabled={importing || previewRows.length === 0}
-                    className={btnPrimary}
-                  >
-                    {importing ? (
-                      <><Loader2 className="w-4 h-4 animate-spin" /> Importing...</>
-                    ) : (
-                      <><FileSpreadsheet className="w-4 h-4" /> Import {previewRows.length} {config.entityNamePlural}</>
-                    )}
-                  </button>
-                </div>
-              </div>
+              </>
             )}
+          </div>
+          <input
+            ref={fileRef}
+            type="file"
+            accept={config.parseEndpoint ? '.csv,.docx,.pdf' : '.csv,.docx,.doc'}
+            className="hidden"
+            onChange={handleFileInput}
+          />
+          {parseErrors.length > 0 && (
+            <Alert tone="danger" title="The file could not be used">
+              <ul className="list-disc space-y-0.5 pl-4">{parseErrors.map((err, i) => <li key={i}>{err}</li>)}</ul>
+            </Alert>
+          )}
+        </div>
+      )}
 
-            {/* ── STEP: Result ─────────────────────── */}
-            {step === 'result' && importResult && (
-              <div className="space-y-4">
-                {/* Summary Cards */}
-                <div className="grid grid-cols-2 gap-3">
-                  <div className="p-3 rounded-lg bg-green-50 dark:bg-green-500/10 border border-green-200 dark:border-green-500/30 text-center">
-                    <CheckCircle2 className="w-6 h-6 text-green-600 dark:text-green-400 mx-auto mb-1" />
-                    <p className="text-lg font-bold text-green-700 dark:text-green-400">{importResult.inserted}</p>
-                    <p className="text-xs text-green-600 dark:text-green-500">Inserted</p>
-                  </div>
-                  <div className="p-3 rounded-lg bg-gray-50 dark:bg-gray-500/10 border border-gray-200 dark:border-gray-500/30 text-center">
-                    <FileSpreadsheet className="w-6 h-6 text-gray-500 dark:text-gray-400 mx-auto mb-1" />
-                    <p className="text-lg font-bold text-gray-700 dark:text-gray-400">{importResult.skipped}</p>
-                    <p className="text-xs text-gray-500 dark:text-gray-500">Skipped (duplicate)</p>
-                  </div>
-                </div>
+      {step === 'preview' && (
+        <div className="space-y-4">
+          <p className="text-sm text-ink-muted">
+            Found <span className="font-semibold text-ink">{parsedRecords.length}</span> {config.entityNamePlural.toLowerCase()}.
+            {isDocumentImport ? ' Choose a timetable, then review its entries.' : ' Remove any wrong rows before importing.'}
+          </p>
 
-                {/* Auto-created resources info */}
-                {importResult.created && Object.keys(importResult.created).length > 0 && (
-                  <div className="p-3 bg-blue-50 dark:bg-blue-500/10 border border-blue-200 dark:border-blue-500/30 rounded-lg space-y-2">
-                    <p className="text-sm text-blue-700 dark:text-blue-400 font-medium">
-                      Auto-created resources:
-                    </p>
-                    {Object.entries(importResult.created).map(([key, values]) =>
-                      values.length > 0 ? (
-                        <p key={key} className="text-xs text-blue-600 dark:text-blue-500">
-                          {key}: {values.join(', ')}
-                        </p>
-                      ) : null
-                    )}
-                  </div>
-                )}
+          {isDocumentImport && (
+            <Select label="Timetable in file" value={selectedTimetable} onChange={(event) => setSelectedTimetable(event.target.value)}>
+              <option value="">Choose a term, session and section</option>
+              {timetableGroups.map(([key, count]) => {
+                const [term, session, section] = key.split('|');
+                return <option key={key} value={key}>Term {term}, session {session}, section {section} ({count} slots)</option>;
+              })}
+              <option value="all">All timetables ({parsedRecords.length} slots)</option>
+            </Select>
+          )}
 
-                {/* Errors */}
-                {importResult.errors.length > 0 && (
-                  <div className="p-3 bg-red-500/10 border border-red-500/30 rounded-lg space-y-1 max-h-40 overflow-y-auto">
-                    {importResult.errors.map((e, i) => (
-                      <p key={i} className="text-xs text-red-500">{e}</p>
+          {parseErrors.length > 0 && (
+            <Alert tone="warning" title="Some rows were skipped">
+              <ul className="list-disc space-y-0.5 pl-4">{parseErrors.map((e, i) => <li key={i}>{e}</li>)}</ul>
+            </Alert>
+          )}
+
+          <div className="max-h-[45vh] overflow-auto rounded-lg border border-line">
+            <table className="ui-table text-[13px]">
+              <thead>
+                <tr>
+                  {visibleCols.map((col) => <th key={col.key}>{col.label}</th>)}
+                  <th className="w-10"><span className="sr-only">Remove</span></th>
+                </tr>
+              </thead>
+              <tbody>
+                {previewRows.map(({ record: rec, index: i }) => (
+                  <tr key={i}>
+                    {visibleCols.map((col) => (
+                      <td key={col.key} className="!py-2">
+                        {config.entityName === 'Routine Slot' ? (
+                          <input
+                            aria-label={`${col.label} row ${i + 1}`}
+                            value={rec[col.key] ?? ''}
+                            onChange={(event) => setParsedRecords((previous) => previous.map((item, index) =>
+                              index === i ? { ...item, [col.key]: event.target.value } : item))}
+                            className="w-full min-w-24 rounded-md border border-line-strong bg-surface px-2 py-1 text-ink focus:border-brand focus:outline-none focus:ring-2 focus:ring-brand/25"
+                          />
+                        ) : (rec[col.key] || <span className="text-ink-subtle">—</span>)}
+                      </td>
                     ))}
-                  </div>
-                )}
+                    <td className="!py-1">
+                      <IconButton label={`Remove row ${i + 1}`} icon={Trash2} variant="danger-ghost" onClick={() => removeRecord(i)} />
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
 
-                <div className="flex justify-end">
-                  <button onClick={handleClose} className={btnPrimary}>
-                    Done
-                  </button>
-                </div>
+      {step === 'result' && importResult && (
+        <div className="space-y-4">
+          <div className="grid grid-cols-2 gap-3">
+            <div className="rounded-lg border border-success/25 bg-success-soft p-4 text-center">
+              <CheckCircle2 className="mx-auto mb-1 h-6 w-6 text-success" aria-hidden />
+              <p className="text-2xl font-semibold tabular-nums text-ink">{importResult.inserted}</p>
+              <p className="text-xs text-ink-muted">Imported</p>
+              {!!importResult.updated && <p className="text-xs text-ink-muted">{importResult.updated} existing records updated</p>}
+            </div>
+            <div className="rounded-lg border border-line bg-surface-muted p-4 text-center">
+              <FileSpreadsheet className="mx-auto mb-1 h-6 w-6 text-ink-subtle" aria-hidden />
+              <p className="text-2xl font-semibold tabular-nums text-ink">{importResult.skipped}</p>
+              <p className="text-xs text-ink-muted">Skipped (already present or invalid)</p>
+            </div>
+          </div>
+
+          {importResult.created && Object.entries(importResult.created).map(([key, values]) =>
+            key !== 'passwords' && values.length > 0 ? (
+              <div key={key} className={cn('rounded-lg border p-4', key === 'passwords' ? 'border-warning/30 bg-warning-soft' : 'border-info/25 bg-info-soft')}>
+                <p className="flex items-center gap-2 text-sm font-semibold text-ink">
+                  {key === 'passwords' && <KeyRound className="h-4 w-4 text-warning" aria-hidden />}
+                  {key === 'passwords' ? 'Sign-in passwords (shown only now; copy them before closing)' : `Created ${key}`}
+                </p>
+                <ul className="mt-2 max-h-48 select-all space-y-0.5 overflow-y-auto font-mono text-xs text-ink">
+                  {values.map((v) => <li key={v}>{v}</li>)}
+                </ul>
               </div>
-            )}
-      </motion.div>
-    </motion.div>
+            ) : null,
+          )}
+
+          {importResult.errors.length > 0 && (
+            <Alert tone="danger" title={`${importResult.errors.length} problem${importResult.errors.length > 1 ? 's' : ''}`}>
+              <ul className="max-h-40 list-disc space-y-0.5 overflow-y-auto pl-4">{importResult.errors.map((e, i) => <li key={i}>{e}</li>)}</ul>
+            </Alert>
+          )}
+        </div>
+      )}
+    </Modal>
   );
 }

@@ -1,4 +1,4 @@
-param([switch]$SkipTvPackage)
+param([switch]$SkipTvPackage, [switch]$SkipZip)
 
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
@@ -19,6 +19,10 @@ function Safe-RemoveDirectory($path, $allowedParent) {
 
 Require-File 'node_modules/next/package.json'
 Require-File 'tv-player-app/node_modules/electron-builder/package.json'
+# Electron downloads its runtime on first require in current versions.
+node -e "require('./tv-player-app/node_modules/electron')"
+if ($LASTEXITCODE -ne 0) { throw 'Electron runtime preparation failed' }
+Require-File 'tv-player-app/node_modules/electron/dist/electron.exe'
 $vendor = Join-Path $PSScriptRoot 'vendor'
 $pgSource = Join-Path $env:ProgramFiles 'PostgreSQL\17'
 $pgDest = Join-Path $vendor 'postgresql-17'
@@ -67,6 +71,16 @@ $builder = (Resolve-Path 'tv-player-app/node_modules/electron-builder/cli.js').P
 node $builder --projectDir desktop-host --win "--config.electronDist=$electronDist"
 if ($LASTEXITCODE -ne 0) { throw 'Interface packaging failed' }
 
+# The Electron entry point is in app.asar, while these modules are extraResources.
+# Fail the build if their installed locations do not match the startup path.
+$installedResources = Join-Path $PSScriptRoot 'release/win-unpacked/resources'
+foreach ($required in @('app.asar', 'engine.cjs', 'upgrades.cjs')) {
+  Require-File (Join-Path $installedResources $required)
+}
+Require-File (Join-Path $installedResources 'web/node_modules/next/package.json')
+node (Join-Path $PSScriptRoot 'verify-package.cjs') $installedResources
+if ($LASTEXITCODE -ne 0) { throw 'Packaged Interface startup check failed' }
+
 if (-not $SkipTvPackage) {
   Push-Location 'tv-player-app'
   try {
@@ -88,14 +102,23 @@ $interfaceSetup = "desktop-host/release/KUET CSE Interface Setup $interfaceVersi
 $tvSetup = "tv-player-app/release/TV Player Setup $tvVersion.exe"
 Require-File $interfaceSetup
 Require-File $tvSetup
+if ($SkipZip) {
+  Write-Host "Ready: $interfaceSetup"
+  Write-Host "Ready: $tvSetup"
+  return
+}
 $stage = Join-Path $PSScriptRoot 'release/zip-stage'
 Safe-RemoveDirectory $stage (Join-Path $PSScriptRoot 'release')
 New-Item -ItemType Directory -Path $stage | Out-Null
-Copy-Item -LiteralPath $interfaceSetup, $tvSetup, 'desktop-host/DATABASE_COMMANDS.txt' -Destination $stage
-$zip = Join-Path $root "KUET-CSE-Windows-$interfaceVersion.zip"
+Copy-Item -LiteralPath $interfaceSetup, $tvSetup, 'desktop-host/DATABASE_COMMANDS.txt', 'desktop-host/REQUIREMENTS.txt' -Destination $stage
+$zip = Join-Path $root 'KUET-CSE-Windows-updated.zip'
 if (Test-Path $zip) { Remove-Item -LiteralPath $zip -Force }
 Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zip -CompressionLevel NoCompression
 Safe-RemoveDirectory $stage (Join-Path $PSScriptRoot 'release')
 $entries = [IO.Compression.ZipFile]::OpenRead($zip)
-try { if ($entries.Entries.Count -ne 3) { throw 'Release ZIP does not have exactly three files' } } finally { $entries.Dispose() }
+try {
+  $expected = @('DATABASE_COMMANDS.txt', 'REQUIREMENTS.txt', "KUET CSE Interface Setup $interfaceVersion.exe", "TV Player Setup $tvVersion.exe")
+  $actual = @($entries.Entries | ForEach-Object FullName)
+  if (@(Compare-Object $expected $actual).Count -ne 0) { throw "Release ZIP contents mismatch: $($actual -join ', ')" }
+} finally { $entries.Dispose() }
 Write-Host "Ready: $zip"

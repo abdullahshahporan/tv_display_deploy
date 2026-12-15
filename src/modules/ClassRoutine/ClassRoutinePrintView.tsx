@@ -5,8 +5,13 @@ import { createPortal } from 'react-dom';
 import { DAYS, PERIODS, BREAK_AFTER_PERIOD, TERMS } from './constants';
 import { DisplaySlot } from './types';
 import {
-  formatCombinedTeacherInitials,
-  getSlotSpan,
+  buildRoomNote,
+  getRoutineCellSpan,
+  isPeriodCovered,
+  printedCourseLine,
+  printedSectionHeading,
+  printedTeacherLine,
+  printedTeacherList,
   slotMatchesPeriod,
 } from './helpers';
 
@@ -39,37 +44,6 @@ function formatTime(value: string) {
   return `${String(normalizedHour).padStart(2, '0')}:${minute} ${suffix}`;
 }
 
-function getTeacherUidList(slot: DisplaySlot) {
-  return formatCombinedTeacherInitials(slot.teachers).replace(/\s*&\s*/g, ' / ');
-}
-
-function getPrintedCourseCode(slot: DisplaySlot) {
-  if (slot.course_type?.toLowerCase() === 'theory' && slot.isCombined) {
-    return `${slot.course_code}c`;
-  }
-  return slot.course_code;
-}
-
-function shouldPrintTeacherInfo(slot: DisplaySlot) {
-  const match = slot.course_code.match(/(\d+)\s*$/);
-  if (!match) return true;
-  const courseNumber = Number(match[1]);
-  return courseNumber % 2 !== 0;
-}
-
-function getUniqueTeachers(slots: DisplaySlot[]) {
-  const teachers = new Map<string, { name: string; uid: string }>();
-  slots.forEach((slot) => {
-    slot.teachers.forEach((teacher) => {
-      const key = teacher.teacher_uid || teacher.full_name;
-      if (!teachers.has(key)) {
-        teachers.set(key, { name: teacher.full_name, uid: teacher.teacher_uid });
-      }
-    });
-  });
-  return [...teachers.values()].sort((a, b) => a.name.localeCompare(b.name));
-}
-
 function getUniqueCourses(slots: DisplaySlot[]) {
   const courses = new Map<string, { code: string; title: string }>();
   slots.forEach((slot) => {
@@ -89,7 +63,8 @@ export default function ClassRoutinePrintView({
 }: ClassRoutinePrintViewProps) {
   const [mounted, setMounted] = useState(false);
   const termLabel = TERMS.find((term) => term.value === selectedTerm)?.label || selectedTerm;
-  const teachers = getUniqueTeachers(displaySlots);
+  const teachers = printedTeacherList(displaySlots);
+  const roomNote = printInfo.roomNote || buildRoomNote(displaySlots);
   const courses = getUniqueCourses(displaySlots);
 
   useEffect(() => {
@@ -99,17 +74,8 @@ export default function ClassRoutinePrintView({
   const getSlotsForCell = (dayValue: number, period: (typeof PERIODS)[0]) =>
     displaySlots.filter((slot) => slot.day_of_week === dayValue && slotMatchesPeriod(slot, period));
 
-  const isCellCovered = (dayValue: number, periodIndex: number) => {
-    for (let i = periodIndex - 1; i >= 0; i--) {
-      const slots = getSlotsForCell(dayValue, PERIODS[i]);
-      if (slots.length > 0) {
-        const maxSpan = Math.max(...slots.map((slot) => getSlotSpan(slot)));
-        if (i + maxSpan > periodIndex) return true;
-        break;
-      }
-    }
-    return false;
-  };
+  const isCellCovered = (dayValue: number, periodIndex: number) =>
+    isPeriodCovered(displaySlots, dayValue, periodIndex);
 
   const printSheet = (
     <div className="routine-print-root">
@@ -477,7 +443,7 @@ export default function ClassRoutinePrintView({
               <span>Class Starting Date: {printInfo.classStartingDate || '........................'}</span>
             </div>
 
-            <h4 className="routine-print-section">SEC - {selectedSection}</h4>
+            <h4 className="routine-print-section">{printedSectionHeading(selectedTerm, selectedSection, displaySlots)}</h4>
 
             <table className="routine-print-table routine-table">
               <thead>
@@ -520,18 +486,15 @@ export default function ClassRoutinePrintView({
                     }
 
                     const slots = getSlotsForCell(day.value, period);
-                    const maxSpan = slots.length ? Math.max(...slots.map((slot) => getSlotSpan(slot))) : 1;
+                    const maxSpan = getRoutineCellSpan(displaySlots, day.value, periodIndex);
 
                     return (
                       <React.Fragment key={`${day.value}-${period.id}`}>
                         <td colSpan={maxSpan}>
                           {slots.map((slot) => (
                             <div key={slot.id} className="routine-slot">
-                              <div>
-                                {getPrintedCourseCode(slot)}
-                                {slot.section ? ` (${slot.section})` : ''}
-                                {shouldPrintTeacherInfo(slot) ? ` (${getTeacherUidList(slot)})` : ''}
-                              </div>
+                              <div>{printedCourseLine(slot)}</div>
+                              {printedTeacherLine(slot) && <div>{printedTeacherLine(slot)}</div>}
                             </div>
                           ))}
                         </td>
@@ -545,7 +508,7 @@ export default function ClassRoutinePrintView({
           </table>
 
           <p className="routine-room-note">
-            Room No.: {printInfo.roomNote || 'Theory: 306, Lab: CSE-201, CSE-202, CSE-306'}
+            Room No.: {roomNote || '........................'}
           </p>
         </section>
 
@@ -561,11 +524,9 @@ export default function ClassRoutinePrintView({
               </thead>
               <tbody>
                 {teachers.map((teacher, index) => (
-                  <tr key={teacher.uid || teacher.name}>
+                  <tr key={teacher}>
                     <td className="border border-black px-0.5 py-px text-center">{index + 1}.</td>
-                    <td className="border border-black px-0.5 py-px">
-                      {teacher.name}
-                    </td>
+                    <td className="border border-black px-0.5 py-px">{teacher}</td>
                   </tr>
                 ))}
               </tbody>

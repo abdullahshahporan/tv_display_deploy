@@ -9,7 +9,8 @@
  */
 
 const ALPHABET = '23456789CFGHJMPQRVWX'; // 20 chars, base-20 encoding
-const PAIR_RESOLUTIONS = [20.0, 1.0, 0.05, 0.0025]; // ° per char increment at each pair level
+// ° per char increment at each pair level; digits 9–10 are the 5th pair, the grid starts at digit 11.
+const PAIR_RESOLUTIONS = [20.0, 1.0, 0.05, 0.0025, 0.000125];
 const GRID_ROWS = 5;
 const GRID_COLS = 4;
 
@@ -59,8 +60,10 @@ function decodeFullCode(code: string): { lat: number; lng: number } | null {
   let latLo = -90.0;
   let lngLo = -180.0;
 
-  // Process first 4 pairs (chars 0-7 in stripped code)
-  for (let i = 0; i < 8; i += 2) {
+  // Pairs: up to 5 (10 digits), each digit pair = lat digit + lng digit.
+  const pairDigits = Math.min(stripped.length, 10);
+  if (pairDigits % 2 !== 0) return null;
+  for (let i = 0; i < pairDigits; i += 2) {
     const li = charIdx(stripped[i]);
     const gi = charIdx(stripped[i + 1]);
     if (li < 0 || gi < 0) return null;
@@ -69,25 +72,22 @@ function decodeFullCode(code: string): { lat: number; lng: number } | null {
     lngLo += gi * res;
   }
 
-  // Process precision chars after '+' (starting at index 8 in stripped code)
-  // Each char encodes a GRID_ROWS×GRID_COLS cell within the current resolution.
-  let latStep = PAIR_RESOLUTIONS[3] / GRID_ROWS; // 0.0025/5 = 0.0005
-  let lngStep = PAIR_RESOLUTIONS[3] / GRID_COLS; // 0.0025/4 = 0.000625
-
-  for (let i = 8; i < stripped.length; i++) {
+  // Grid digits (11th onward): each splits the current cell into 5 rows × 4 columns.
+  let latRes = PAIR_RESOLUTIONS[pairDigits / 2 - 1];
+  let lngRes = latRes;
+  for (let i = 10; i < stripped.length; i++) {
     const digit = charIdx(stripped[i]);
     if (digit < 0) return null;
-    latLo += Math.floor(digit / GRID_COLS) * latStep;
-    lngLo += (digit % GRID_COLS) * lngStep;
-    // Shrink resolution for next character
-    latStep /= GRID_ROWS;
-    lngStep /= GRID_COLS;
+    latRes /= GRID_ROWS;
+    lngRes /= GRID_COLS;
+    latLo += Math.floor(digit / GRID_COLS) * latRes;
+    lngLo += (digit % GRID_COLS) * lngRes;
   }
 
-  // Return the centre of the smallest decoded cell
+  // Centre of the decoded cell
   return {
-    lat: +(latLo + latStep * GRID_ROWS / 2).toFixed(6),
-    lng: +(lngLo + lngStep * GRID_COLS / 2).toFixed(6),
+    lat: +(latLo + latRes / 2).toFixed(6),
+    lng: +(lngLo + lngRes / 2).toFixed(6),
   };
 }
 

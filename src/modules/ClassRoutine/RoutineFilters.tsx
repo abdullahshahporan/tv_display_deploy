@@ -1,8 +1,8 @@
 "use client";
 
-import React from 'react';
-import { Select } from '@/components/ui/FormPicker';
-import { TERMS, SECTIONS, SESSIONS } from './constants';
+import { Tabs } from '@/components/ui/Display';
+import { Select } from '@/components/ui/Form';
+import { SECTIONS, SESSIONS, TERMS } from './constants';
 
 interface RoutineFiltersProps {
   selectedTerm: string;
@@ -22,50 +22,34 @@ export default function RoutineFilters({
   onSectionChange,
 }: RoutineFiltersProps) {
   return (
-    <div className="flex flex-wrap gap-3">
-      {/* Term Selector */}
+    <div className="flex flex-wrap items-end gap-3">
       <Select
+        label="Term"
         value={selectedTerm}
         onChange={(e) => onTermChange(e.target.value)}
-        wrapperClassName="w-auto min-w-[120px]"
-        className="pl-4 pr-10 py-2.5 font-medium text-sm"
+        wrapperClassName="w-auto min-w-[200px]"
       >
-        {TERMS.map((t) => (
-          <option key={t.value} value={t.value}>
-            {t.label}
-          </option>
-        ))}
+        {TERMS.map((t) => <option key={t.value} value={t.value}>{t.label}</option>)}
       </Select>
 
-      {/* Session Selector */}
       <Select
+        label="Session"
         value={selectedSession}
         onChange={(e) => onSessionChange(e.target.value)}
-        wrapperClassName="w-auto min-w-[120px]"
-        className="pl-4 pr-10 py-2.5 font-medium text-sm"
+        wrapperClassName="w-auto min-w-[150px]"
       >
-        {SESSIONS.map((s) => (
-          <option key={s} value={s}>
-            {s}
-          </option>
-        ))}
+        {SESSIONS.map((s) => <option key={s} value={s}>{s}</option>)}
       </Select>
 
-      {/* Section Toggle */}
-      <div className="flex rounded-xl overflow-hidden border border-gray-200">
-        {SECTIONS.map((sec) => (
-          <button
-            key={sec}
-            onClick={() => onSectionChange(sec)}
-            className={`px-5 py-2.5 text-sm font-medium transition-colors ${
-              selectedSection === sec
-                ? 'bg-indigo-600 text-white'
-                : 'bg-white text-gray-500 hover:bg-gray-50'
-            }`}
-          >
-            SEC - {sec}
-          </button>
-        ))}
+      <div>
+        <p className="mb-1.5 text-[13px] font-medium text-ink">Section</p>
+        <Tabs
+          variant="segmented"
+          ariaLabel="Section"
+          value={selectedSection}
+          onChange={onSectionChange}
+          items={SECTIONS.map((sec) => ({ value: sec, label: `Section ${sec}` }))}
+        />
       </div>
     </div>
   );

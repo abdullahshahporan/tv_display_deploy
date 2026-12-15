@@ -1,6 +1,7 @@
-import { GraduationCap } from 'lucide-react';
 import { useEffect, useState, type CSSProperties } from 'react';
 
+import kuetCrest from '../assets/kuet-crest.png';
+import kuetCampus from '../assets/kuet-campus.jpg';
 import './TvStartupCurtain.css';
 
 type CurtainPhase = 'closed' | 'opening' | 'title' | 'departing' | 'finished';
@@ -20,17 +21,13 @@ const REDUCED_OPENING_TIME_MS = 280;
 const REDUCED_TITLE_HOLD_TIME_MS = 350;
 const REDUCED_DEPARTURE_TIME_MS = 180;
 
-const ARCHES = [
-  { id: 'outer', lightCount: 21 },
-  { id: 'middle', lightCount: 17 },
-  { id: 'inner', lightCount: 13 },
-  { id: 'stage', lightCount: 9 },
-] as const;
+const SPINNER_DOTS = Array.from({ length: 12 }, (_, i) => i);
 
 /**
- * A compact theatrical opener inspired by a camera move through an illuminated
- * award-stage tunnel. It holds on the closed curtain until validated content
- * (or an actionable error screen) is ready, then reveals the TV safely.
+ * Lobby loader: campus photo under a green sky shade, the KUET lockup, a
+ * "Welcome" line and a dotted spinner. When content is ready the spinner
+ * gives way to a "ready" line, then the whole screen fades onto the display.
+ * It stays on the first phase until validated content (or the error screen) is ready.
  */
 export default function TvStartupCurtain({ ready, target }: TvStartupCurtainProps) {
   const [phase, setPhase] = useState<CurtainPhase>('closed');
@@ -95,71 +92,36 @@ export default function TvStartupCurtain({ ready, target }: TvStartupCurtainProp
       }`}
       aria-hidden="true"
     >
-      <div className="tv-startup-curtain__theatre">
-        <div className="tv-startup-curtain__void" />
+      <img className="tv-startup-curtain__photo" src={kuetCampus} alt="" />
+      <div className="tv-startup-curtain__shade" />
+      <div className="tv-startup-curtain__bands" />
 
-        <div className="tv-startup-curtain__arches">
-          {ARCHES.map((arch) => (
-            <div
-              key={arch.id}
-              className={`tv-startup-curtain__arch tv-startup-curtain__arch--${arch.id}`}
-            >
-              {Array.from({ length: arch.lightCount }, (_, index) => (
-                <i
-                  key={index}
-                  className="tv-startup-curtain__stage-light"
-                  style={{
-                    '--light-angle': `${-74 + (148 * index) / (arch.lightCount - 1)}deg`,
-                  } as CSSProperties}
-                />
-              ))}
-            </div>
-          ))}
+      <div className="tv-startup-curtain__lockup">
+        <div className="tv-startup-curtain__brand">
+          <span className="tv-startup-curtain__crest"><img src={kuetCrest} alt="" /></span>
+          <span className="tv-startup-curtain__divider" />
+          <span className="tv-startup-curtain__university">
+            Khulna University of <b>Engineering &amp; Technology</b>
+          </span>
         </div>
 
-        <div className="tv-startup-curtain__runway">
+        <h1 className="tv-startup-curtain__title">Department of Computer Science &amp; Engineering</h1>
+
+        <div className="tv-startup-curtain__welcome">
           <i />
-          <i />
+          <span>Welcome</span>
           <i />
         </div>
 
-        <div className="tv-startup-curtain__title-screen">
-          <div className="tv-startup-curtain__title-ambient" />
-          <div className="tv-startup-curtain__title-lockup">
-            <div className="tv-startup-curtain__crest">
-              <GraduationCap className="tv-startup-curtain__crest-icon" strokeWidth={1.8} />
+        <div className="tv-startup-curtain__status">
+          <div className="tv-startup-curtain__loading">
+            <div className="tv-startup-curtain__spinner">
+              {SPINNER_DOTS.map((i) => <i key={i} style={{ '--i': i } as CSSProperties} />)}
             </div>
-            <p className="tv-startup-curtain__eyebrow">
-              Khulna University of Engineering &amp; Technology
-            </p>
-            <h1 className="tv-startup-curtain__title">
-              KUET <span>CSE</span>
-            </h1>
-            <div className="tv-startup-curtain__rule">
-              <i />
-              <b />
-              <i />
-            </div>
-            <p className="tv-startup-curtain__subtitle">
-              Department Digital Display
-            </p>
-            <span className="tv-startup-curtain__target">{target}</span>
+            <p>Loading…</p>
           </div>
+          <p className="tv-startup-curtain__ready">Screen {target} is ready</p>
         </div>
-
-        <div className="tv-startup-curtain__velvet tv-startup-curtain__velvet--left">
-          <div className="tv-startup-curtain__velvet-folds" />
-          <div className="tv-startup-curtain__velvet-sheen" />
-          <div className="tv-startup-curtain__velvet-hem" />
-        </div>
-        <div className="tv-startup-curtain__velvet tv-startup-curtain__velvet--right">
-          <div className="tv-startup-curtain__velvet-folds" />
-          <div className="tv-startup-curtain__velvet-sheen" />
-          <div className="tv-startup-curtain__velvet-hem" />
-        </div>
-
-        <div className="tv-startup-curtain__curtain-seam" />
-        <div className="tv-startup-curtain__proscenium" />
       </div>
     </div>
   );

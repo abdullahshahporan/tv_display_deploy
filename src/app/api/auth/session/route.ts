@@ -14,7 +14,11 @@ export async function POST(request: NextRequest) {
   const autoLogin = localAutoLoginEnabled(request);
   const configuredEmail = process.env.LOCAL_DASHBOARD_ADMIN_EMAIL?.trim().toLowerCase();
   if (!auth.response) {
-    return ok({ ...auth.user, autoLogin: autoLogin && auth.user.email.toLowerCase() === configuredEmail });
+    const response = ok({ ...auth.user, autoLogin: autoLogin && auth.user.email.toLowerCase() === configuredEmail });
+    // Sliding session: the open dashboard checks in periodically, so an active
+    // officer is not cut off 10 hours after signing in.
+    setSessionCookie(response, createSessionToken(auth.user), autoLogin ? false : undefined);
+    return response;
   }
   if (!autoLogin || auth.response.status !== 401) return auth.response;
   if (!configuredEmail) return serviceUnavailable('LOCAL_DASHBOARD_ADMIN_EMAIL is required for local dashboard access');

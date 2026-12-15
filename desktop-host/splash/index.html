@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; style-src 'unsafe-inline'">
+<title>KUET CSE Interface</title>
+<style>
+  :root {
+    --canvas: #f5f7f6; --ink: #111c18; --muted: #485751; --line: #e1e7e4;
+    --brand: #0b7a43; --danger: #b91c1c;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; overflow: hidden; }
+  body {
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px;
+    background: var(--canvas); color: var(--ink); -webkit-app-region: drag; user-select: none;
+    font-family: 'Segoe UI', 'Nirmala UI', system-ui, sans-serif; border: 1px solid var(--line);
+  }
+  img { width: 76px; height: 76px; }
+  h1 { margin: 6px 0 0; font-size: 19px; font-weight: 600; }
+  p { margin: 0; font-size: 13px; color: var(--muted); }
+  .bar { width: 220px; height: 4px; margin-top: 10px; border-radius: 4px; background: var(--line); overflow: hidden; }
+  .bar::after {
+    content: ""; display: block; width: 40%; height: 100%; border-radius: 4px; background: var(--brand);
+    animation: slide 1.4s ease-in-out infinite;
+  }
+  @keyframes slide { from { transform: translateX(-100%); } to { transform: translateX(250%); } }
+  @media (prefers-reduced-motion: reduce) { .bar::after { animation: none; width: 100%; opacity: .5; } }
+  body.error .bar { display: none; }
+  body.error #status { color: var(--danger); }
+</style>
+</head>
+<body>
+  <img src="crest.png" alt="">
+  <h1>KUET CSE Interface</h1>
+  <p id="status" role="status">Starting…</p>
+  <div class="bar" aria-hidden="true"></div>
+</body>
+</html>

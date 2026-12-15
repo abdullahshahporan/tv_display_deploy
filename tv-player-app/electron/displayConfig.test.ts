@@ -7,6 +7,9 @@ import {
 } from './displayConfigCore';
 
 describe('display configuration migration and validation', () => {
+  it('starts the installed player at sign-in by default', () => {
+    expect(createDefaultDisplayConfig().launchAtLogin).toBe(true);
+  });
   it('migrates a legacy configuration containing only TV2', () => {
     const migrated = migrateLegacyConfig({ tv2DisplayId: 0 });
     expect(migrated?.assignments.TV2.displayId).toBe(0);

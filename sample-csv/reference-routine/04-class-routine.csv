@@ -1,0 +1,24 @@
+﻿Day,Start Time,End Time,Course Code,Course Title,Course Type,Class Label,Slot Type,Teacher Short Code,Room,Term,Session,Section
+Sunday,09:40,10:30,CSE 4105,Demo course 4105,Theory,,Class,SH/NFS,CSE 501,4-1,2024-2025,A
+Sunday,10:40,11:30,CSE 4101,Demo course 4101,Theory,,Class,MAN,CSE 501,4-1,2024-2025,A
+Sunday,11:30,12:20,CSE 4111,Demo course 4111,Theory,,Class,AM,CSE 501,4-1,2024-2025,A
+Sunday,14:30,17:00,CSE 4106,Demo course 4106,Lab,A1,Class,IH/SH,CSE 201,4-1,2024-2025,A
+Monday,09:40,10:30,CSE 4121,Demo course 4121,Theory,,Class,NHS,CSE 501,4-1,2024-2025,A
+Monday,10:40,11:30,CSE 4115,Demo course 4115,Theory,,Class,DD,CSE 501,4-1,2024-2025,A
+Monday,11:30,12:20,CSE 4111,Demo course 4111,Theory,,Class,MAH/AM,CSE 501,4-1,2024-2025,A
+Monday,14:30,17:00,CSE 4106,Demo course 4106,Lab,A2,Class,IH/SH,CSE 201,4-1,2024-2025,A
+Tuesday,10:40,11:30,CSE 4121,Demo course 4121,Theory,,Class,AH/NHS,CSE 501,4-1,2024-2025,A
+Tuesday,11:30,12:20,CSE 4115,Demo course 4115,Theory,,Class,RA,CSE 501,4-1,2024-2025,A
+Tuesday,14:30,17:00,CSE 4102,Demo course 4102,Lab,A1/A2,Class,TR/MAN,CSE 305,4-1,2024-2025,A
+Tuesday,14:30,17:00,CSE 4112,Demo course 4112,Lab,A2/A1,Class,MAH/NFS,CSE 104,4-1,2024-2025,A
+Wednesday,08:00,08:50,CSE 4105,Demo course 4105,Theory,,Class,NFS,CSE 501,4-1,2024-2025,A
+Wednesday,08:50,09:40,CSE 4111,Demo course 4111,Theory,,Class,MAH,CSE 501,4-1,2024-2025,A
+Wednesday,09:40,10:30,CSE 4101,Demo course 4101,Theory,,Class,SMA/MAN,CSE 501,4-1,2024-2025,A
+Wednesday,10:40,13:10,CSE 4116,Demo course 4116,Lab,A1/A2,Class,RA/DD,CSE 104,4-1,2024-2025,A
+Wednesday,10:40,13:10,CSE 4122,Demo course 4122,Lab,A2/A1,Class,AH/NHS,CSE 305,4-1,2024-2025,A
+Wednesday,14:30,17:00,CSE 4000,Personal Supervisor Meeting,Project,,Supervisor,,,4-1,2024-2025,A
+Thursday,08:50,09:40,CSE 4105,Demo course 4105,Theory,,Class,SH,CSE 501,4-1,2024-2025,A
+Thursday,09:40,10:30,CSE 4121,Demo course 4121,Theory,,Class,AH,CSE 501,4-1,2024-2025,A
+Thursday,10:40,11:30,CSE 4115,Demo course 4115,Theory,,Class,RA/DD,CSE 501,4-1,2024-2025,A
+Thursday,11:30,12:20,CSE 4101,Demo course 4101,Theory,,Class,SMA,CSE 501,4-1,2024-2025,A
+Thursday,14:30,17:00,CSE 4000,Personal Supervisor Meeting,Project,,Supervisor,,,4-1,2024-2025,A

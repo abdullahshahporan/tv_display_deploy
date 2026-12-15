@@ -18,6 +18,7 @@ import {
     fetchTvSettings,
     toggleAnnouncement,
     toggleDevice,
+    toggleDeviceFacultyInfo,
     toggleDeviceRoomSchedule,
     toggleEvent,
     toggleTicker,
@@ -53,10 +54,13 @@ import {
   Settings,
   SlidersHorizontal,
   Tv,
+  Users,
   X,
   Zap,
 } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
+import { useConfirm } from '@/components/ui/Feedback';
+import { resizeImage } from '@/lib/resizeImage';
 
 type AdminTab = 'announcements' | 'ticker' | 'events' | 'devices' | 'settings';
 type UiNotice = {
@@ -80,8 +84,20 @@ export default function TVDisplayPage({ onMenuChange }: { onMenuChange?: (id: st
   const [notice, setNotice] = useState<UiNotice | null>(null);
   const [saving, setSaving] = useState(false);
   const [uploading, setUploading] = useState<Record<string, boolean>>({});
+  const [imageSizes, setImageSizes] = useState({ image_url: { width: '', height: '' }, speaker_image_url: { width: '', height: '' } });
 
   const notify = useCallback((nextNotice: UiNotice) => setNotice(nextNotice), []);
+  const confirmDialog = useConfirm();
+
+  /** Runs a list mutation, reloads, and reports failures instead of failing silently. */
+  const runAction = async (action: () => Promise<unknown>, failTitle: string) => {
+    try {
+      await action();
+      await loadData();
+    } catch (err) {
+      notify({ tone: 'error', title: failTitle, message: err instanceof Error ? err.message : 'Please try again.' });
+    }
+  };
 
   useEffect(() => {
     if (!notice) return;
@@ -92,17 +108,28 @@ export default function TVDisplayPage({ onMenuChange }: { onMenuChange?: (id: st
   async function uploadImage(file: File, field: 'image_url' | 'speaker_image_url') {
     setUploading(prev => ({ ...prev, [field]: true }));
     try {
+      const size = imageSizes[field];
+      let media = file;
+      if (file.type.startsWith('image/') && (size.width || size.height)) {
+        const width = Number(size.width);
+        const height = Number(size.height);
+        if (!Number.isInteger(width) || !Number.isInteger(height) || width < 64 || height < 64 || width > 4096 || height > 4096) {
+          throw new Error('Enter both image dimensions between 64 and 4096 pixels.');
+        }
+        if (file.type === 'image/gif') throw new Error('Resize JPG, PNG or WebP files; animated GIFs must keep their original size.');
+        media = await resizeImage(file, width, height, field === 'speaker_image_url');
+      }
       const form = new FormData();
-      form.set('file', file);
+      form.set('file', media);
       const response = await fetch('/api/tv-display/upload', { method: 'POST', body: form });
       const result = await response.json();
-      if (!response.ok || !result.publicUrl) throw new Error(result.error || 'Image upload failed');
+      if (!response.ok || !result.publicUrl) throw new Error(result.error || 'Media upload failed');
       setEventFormData(prev => ({ ...prev, [field]: result.publicUrl }));
-      notify({ tone: 'success', title: 'Image uploaded', message: 'The event media is ready to publish.' });
+      notify({ tone: 'success', title: 'Media uploaded', message: 'The event media is ready to publish.' });
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : (err as { message?: string })?.message ?? String(err);
-      console.error('Image upload failed:', err);
-      notify({ tone: 'error', title: 'Image upload failed', message: msg });
+      console.error('Media upload failed:', err);
+      notify({ tone: 'error', title: 'Media upload failed', message: msg });
     } finally {
       setUploading(prev => ({ ...prev, [field]: false }));
     }
@@ -142,6 +169,8 @@ export default function TVDisplayPage({ onMenuChange }: { onMenuChange?: (id: st
     subtitle: '',
     description: '',
     image_url: '',
+    media_fit: 'contain' as 'contain' | 'cover' | 'fill',
+    media_scale: 100,
     speaker_name: '',
     speaker_image_url: '',
     event_date: '',
@@ -267,15 +296,17 @@ export default function TVDisplayPage({ onMenuChange }: { onMenuChange?: (id: st
   };
 
   const handleDelete = async (id: string) => {
-    if (confirm('Are you sure you want to delete this announcement?')) {
-      await deleteAnnouncement(id);
-      await loadData();
-    }
+    const ok = await confirmDialog({
+      title: 'Delete this announcement?',
+      message: 'It is removed from every TV screen. This cannot be undone.',
+      confirmLabel: 'Delete',
+      tone: 'danger',
+    });
+    if (ok) await runAction(() => deleteAnnouncement(id), 'Could not delete the announcement');
   };
 
   const handleToggleActive = async (id: string, currentlyActive: boolean) => {
-    await toggleAnnouncement(id, currentlyActive);
-    await loadData();
+    await runAction(() => toggleAnnouncement(id, currentlyActive), 'Could not change the announcement');
   };
 
   // ── Ticker CRUD ──
@@ -340,15 +371,17 @@ export default function TVDisplayPage({ onMenuChange }: { onMenuChange?: (id: st
   };
 
   const handleDeleteTicker = async (id: string) => {
-    if (confirm('Delete this ticker item?')) {
-      await deleteTicker(id);
-      await loadData();
-    }
+    const ok = await confirmDialog({
+      title: 'Delete this ticker item?',
+      message: 'It is removed from every TV screen. This cannot be undone.',
+      confirmLabel: 'Delete',
+      tone: 'danger',
+    });
+    if (ok) await runAction(() => deleteTicker(id), 'Could not delete the ticker item');
   };
 
   const handleToggleTicker = async (id: string, currentlyActive: boolean) => {
-    await toggleTicker(id, currentlyActive);
-    await loadData();
+    await runAction(() => toggleTicker(id, currentlyActive), 'Could not change the ticker item');
   };
 
   // ── Event CRUD ──
@@ -363,6 +396,8 @@ export default function TVDisplayPage({ onMenuChange }: { onMenuChange?: (id: st
           subtitle: eventFormData.subtitle || null,
           description: eventFormData.description || null,
           image_url: eventFormData.image_url || null,
+          media_fit: eventFormData.media_fit,
+          media_scale: eventFormData.media_scale,
           speaker_name: eventFormData.speaker_name || null,
           speaker_image_url: eventFormData.speaker_image_url || null,
           event_date: eventFormData.event_date || null,
@@ -378,6 +413,8 @@ export default function TVDisplayPage({ onMenuChange }: { onMenuChange?: (id: st
           subtitle: eventFormData.subtitle || null,
           description: eventFormData.description || null,
           image_url: eventFormData.image_url || null,
+          media_fit: eventFormData.media_fit,
+          media_scale: eventFormData.media_scale,
           speaker_name: eventFormData.speaker_name || null,
           speaker_image_url: eventFormData.speaker_image_url || null,
           event_date: eventFormData.event_date || null,
@@ -405,7 +442,7 @@ export default function TVDisplayPage({ onMenuChange }: { onMenuChange?: (id: st
   };
 
   const resetEventForm = () => {
-    setEventFormData({ title: '', subtitle: '', description: '', image_url: '', speaker_name: '', speaker_image_url: '', event_date: '', event_time: '', location: '', badge_text: '', display_order: 0, target: 'all' });
+    setEventFormData({ title: '', subtitle: '', description: '', image_url: '', media_fit: 'contain', media_scale: 100, speaker_name: '', speaker_image_url: '', event_date: '', event_time: '', location: '', badge_text: '', display_order: 0, target: 'all' });
     setShowEventForm(false);
     setEditingEventId(null);
   };
@@ -416,6 +453,8 @@ export default function TVDisplayPage({ onMenuChange }: { onMenuChange?: (id: st
       subtitle: ev.subtitle || '',
       description: ev.description || '',
       image_url: ev.image_url || '',
+      media_fit: ev.media_fit || 'contain',
+      media_scale: ev.media_scale ?? 100,
       speaker_name: ev.speaker_name || '',
       speaker_image_url: ev.speaker_image_url || '',
       event_date: ev.event_date || '',
@@ -430,15 +469,17 @@ export default function TVDisplayPage({ onMenuChange }: { onMenuChange?: (id: st
   };
 
   const handleDeleteEvent = async (id: string) => {
-    if (confirm('Delete this event?')) {
-      await deleteEvent(id);
-      await loadData();
-    }
+    const ok = await confirmDialog({
+      title: 'Delete this event?',
+      message: 'It is removed from every TV screen. This cannot be undone.',
+      confirmLabel: 'Delete',
+      tone: 'danger',
+    });
+    if (ok) await runAction(() => deleteEvent(id), 'Could not delete the event');
   };
 
   const handleToggleEvent = async (id: string, currentlyActive: boolean) => {
-    await toggleEvent(id, currentlyActive);
-    await loadData();
+    await runAction(() => toggleEvent(id, currentlyActive), 'Could not change the event');
   };
 
   // ── Settings ──
@@ -530,14 +571,14 @@ export default function TVDisplayPage({ onMenuChange }: { onMenuChange?: (id: st
   // ── Badge helpers ──
   const getTypeBadge = (type: string) => {
     const styles: Record<string, string> = {
-      'class-test': 'border border-red-200 bg-red-50 text-red-700 dark:border-red-500/30 dark:bg-red-500/15 dark:text-red-300',
-      'assignment': 'border border-blue-200 bg-blue-50 text-blue-700 dark:border-blue-500/30 dark:bg-blue-500/15 dark:text-blue-300',
-      'notice': 'border border-slate-200 bg-slate-50 text-slate-600 dark:border-white/15 dark:bg-white/10 dark:text-slate-200',
-      'event': 'border border-pink-200 bg-pink-50 text-pink-700 dark:border-pink-500/30 dark:bg-pink-500/15 dark:text-pink-300',
-      'lab-test': 'border border-violet-200 bg-violet-50 text-violet-700 dark:border-violet-500/30 dark:bg-violet-500/15 dark:text-violet-300',
-      'quiz': 'border border-orange-200 bg-orange-50 text-orange-700 dark:border-orange-500/30 dark:bg-orange-500/15 dark:text-orange-300',
+      'class-test': 'border border-danger/25 bg-danger-soft text-danger   ',
+      'assignment': 'border border-blue-200 bg-blue-50 text-info   ',
+      'notice': 'border border-line bg-surface-muted text-ink-muted   ',
+      'event': 'border border-pink-200 bg-pink-50 text-pink-700   ',
+      'lab-test': 'border border-violet-200 bg-violet-50 text-violet-700   ',
+      'quiz': 'border border-orange-200 bg-orange-50 text-orange-700   ',
     };
-    return styles[type] || 'border border-slate-200 bg-slate-50 text-slate-600 dark:border-white/15 dark:bg-white/10 dark:text-slate-200';
+    return styles[type] || 'border border-line bg-surface-muted text-ink-muted   ';
   };
 
   const formatType = (type: string) => {
@@ -604,16 +645,16 @@ export default function TVDisplayPage({ onMenuChange }: { onMenuChange?: (id: st
   if (loading) {
     return (
       <div className="flex min-h-[520px] items-center justify-center px-6 py-16">
-        <div className="w-full max-w-sm rounded-3xl border border-slate-200 bg-white p-8 text-center shadow-sm dark:border-[#3d4951] dark:bg-[#111418]">
-          <div className="mx-auto mb-5 flex h-14 w-14 items-center justify-center rounded-2xl bg-[#0f2947] text-white shadow-lg shadow-[#0f2947]/15">
+        <div className="w-full max-w-sm rounded-3xl border border-line bg-surface p-8 text-center shadow-sm">
+          <div className="mx-auto mb-5 flex h-14 w-14 items-center justify-center rounded-2xl bg-brand text-white shadow-lg">
             <Monitor className="h-7 w-7 animate-pulse" />
           </div>
-          <h2 className="text-lg font-bold text-slate-900 dark:text-white">Preparing TV control center</h2>
-          <p className="mt-2 text-sm leading-6 text-slate-500 dark:text-[#b1a7a6]">
+          <h2 className="text-lg font-bold text-ink">Preparing TV control center</h2>
+          <p className="mt-2 text-sm leading-6 text-ink-muted">
             Loading screens, broadcasts, events and display settings.
           </p>
-          <div className="mt-6 h-1.5 overflow-hidden rounded-full bg-slate-100 dark:bg-white/10">
-            <div className="h-full w-2/3 animate-pulse rounded-full bg-[#0b7f72]" />
+          <div className="mt-6 h-1.5 overflow-hidden rounded-full bg-surface-sunken">
+            <div className="h-full w-2/3 animate-pulse rounded-full bg-brand" />
           </div>
         </div>
       </div>
@@ -631,34 +672,34 @@ export default function TVDisplayPage({ onMenuChange }: { onMenuChange?: (id: st
               initial={{ opacity: 0, y: -12, scale: 0.98 }}
               animate={{ opacity: 1, y: 0, scale: 1 }}
               exit={{ opacity: 0, y: -8, scale: 0.98 }}
-              className={`fixed right-4 top-4 z-[70] flex w-[min(420px,calc(100vw-32px))] items-start gap-3 rounded-2xl border bg-white p-4 shadow-2xl dark:bg-[#15191d] ${
+              className={`fixed right-4 top-4 z-[70] flex w-[min(420px,calc(100vw-32px))] items-start gap-3 rounded-2xl border bg-surface p-4 shadow-2xl  ${
                 notice.tone === 'success'
-                  ? 'border-emerald-200 dark:border-emerald-500/30'
+                  ? 'border-emerald-200 '
                   : notice.tone === 'warning'
-                    ? 'border-amber-200 dark:border-amber-500/30'
-                    : 'border-red-200 dark:border-red-500/30'
+                    ? 'border-amber-200 '
+                    : 'border-danger/25 '
               }`}
             >
               <div className={`mt-0.5 flex h-9 w-9 flex-none items-center justify-center rounded-xl ${
                 notice.tone === 'success'
-                  ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300'
+                  ? 'bg-emerald-100 text-success  '
                   : notice.tone === 'warning'
-                    ? 'bg-amber-100 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300'
-                    : 'bg-red-100 text-red-700 dark:bg-red-500/15 dark:text-red-300'
+                    ? 'bg-amber-100 text-warning  '
+                    : 'bg-red-100 text-danger  '
               }`}>
                 {notice.tone === 'success'
                   ? <CheckCircle2 className="h-5 w-5" />
                   : <AlertTriangle className="h-5 w-5" />}
               </div>
               <div className="min-w-0 flex-1">
-                <p className="text-sm font-bold text-slate-900 dark:text-white">{notice.title}</p>
-                {notice.message && <p className="mt-1 text-xs leading-5 text-slate-500 dark:text-slate-400">{notice.message}</p>}
+                <p className="text-sm font-bold text-ink">{notice.title}</p>
+                {notice.message && <p className="mt-1 text-xs leading-5 text-ink-muted">{notice.message}</p>}
               </div>
               <button
                 type="button"
                 onClick={() => setNotice(null)}
                 aria-label="Dismiss notification"
-                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-white/10 dark:hover:text-white"
+                className="rounded-lg p-1.5 text-ink-subtle hover:bg-surface-sunken hover:text-ink"
               >
                 <X className="h-4 w-4" />
               </button>
@@ -667,15 +708,15 @@ export default function TVDisplayPage({ onMenuChange }: { onMenuChange?: (id: st
         </AnimatePresence>
 
         {/* Operational header */}
-        <section className="relative overflow-hidden rounded-3xl border border-[#183d63] bg-[#0f2947] text-white shadow-[0_18px_45px_-28px_rgba(15,41,71,0.8)]">
-          <div className="absolute inset-x-0 top-0 h-1 bg-[#d7a928]" />
+        <section className="relative overflow-hidden rounded-3xl border border-sidebar-line bg-sidebar text-white shadow-card">
+          <div className="absolute inset-x-0 top-0 h-1 bg-sidebar-indicator" />
           <div className="pointer-events-none absolute -right-20 -top-28 h-72 w-72 rounded-full border border-white/10 bg-white/[0.035]" />
           <div className="relative px-5 py-6 sm:px-7 lg:px-8 lg:py-7">
             <div className="flex flex-col gap-6 xl:flex-row xl:items-start xl:justify-between">
               <div className="max-w-3xl">
-                <div className="mb-3 flex flex-wrap items-center gap-2 text-xs font-semibold uppercase tracking-[0.16em] text-[#9fd4cf]">
+                <div className="mb-3 flex flex-wrap items-center gap-2 text-xs font-semibold text-sidebar-muted">
                   <span>KUET CSE</span>
-                  <span className="h-1 w-1 rounded-full bg-[#d7a928]" />
+                  <span className="h-1 w-1 rounded-full bg-sidebar-indicator" />
                   <span>Digital signage operations</span>
                 </div>
                 <h1 className="text-2xl font-bold tracking-tight sm:text-3xl">TV Display Control Center</h1>
@@ -708,7 +749,7 @@ export default function TVDisplayPage({ onMenuChange }: { onMenuChange?: (id: st
                   type="button"
                   onClick={handleRefresh}
                   disabled={refreshing}
-                  className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl border border-white/15 bg-white/[0.07] px-4 text-sm font-semibold text-white transition-colors hover:bg-white/[0.12] focus:outline-none focus:ring-2 focus:ring-[#9fd4cf] disabled:cursor-wait disabled:opacity-60"
+                  className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl border border-white/15 bg-white/[0.07] px-4 text-sm font-semibold text-white transition-colors hover:bg-white/[0.12] focus:outline-none focus:ring-2 focus:ring-sidebar-indicator disabled:cursor-wait disabled:opacity-60"
                 >
                   <RefreshCw className={`h-4 w-4 ${refreshing ? 'animate-spin' : ''}`} />
                   {refreshing ? 'Refreshing' : 'Refresh data'}
@@ -717,7 +758,7 @@ export default function TVDisplayPage({ onMenuChange }: { onMenuChange?: (id: st
                   whileHover={{ y: -1 }}
                   whileTap={{ y: 0 }}
                   onClick={() => onMenuChange?.('tv-viewer')}
-                  className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl bg-white px-4 text-sm font-bold text-[#0f2947] shadow-sm transition-colors hover:bg-slate-100 focus:outline-none focus:ring-2 focus:ring-[#d7a928]"
+                  className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl bg-surface px-4 text-sm font-bold text-brand shadow-sm transition-colors hover:bg-surface-sunken focus:outline-none focus:ring-2 focus:ring-sidebar-indicator"
                 >
                   <Eye className="h-4 w-4" />
                   Open TV viewer
@@ -727,23 +768,23 @@ export default function TVDisplayPage({ onMenuChange }: { onMenuChange?: (id: st
 
             <div className="mt-7 grid grid-cols-2 gap-2.5 border-t border-white/10 pt-5 md:grid-cols-3 xl:grid-cols-6">
               {[
-                { label: 'Published', value: totalPublished, detail: 'active content', icon: Radio, tone: 'text-[#9fd4cf]' },
-                { label: 'Announcements', value: activeAnnouncements, detail: `${announcements.length} total`, icon: Bell, tone: 'text-[#f0c94d]' },
+                { label: 'Published', value: totalPublished, detail: 'active content', icon: Radio, tone: 'text-sidebar-muted' },
+                { label: 'Announcements', value: activeAnnouncements, detail: `${announcements.length} total`, icon: Bell, tone: 'text-sidebar-indicator' },
                 { label: 'High priority', value: highPriorityAnnouncements, detail: 'active alerts', icon: AlertTriangle, tone: 'text-[#ff9b9b]' },
-                { label: 'Ticker', value: activeTicker, detail: `${tickerItems.length} total`, icon: Zap, tone: 'text-[#7dd3fc]' },
-                { label: 'Events', value: activeEvents, detail: `${eventItems.length} total`, icon: Calendar, tone: 'text-[#7ee0c3]' },
-                { label: 'TV screens', value: activeDevices, detail: `${devices.length} registered`, icon: Tv, tone: 'text-[#c4b5fd]' },
+                { label: 'Ticker', value: activeTicker, detail: `${tickerItems.length} total`, icon: Zap, tone: 'text-sidebar-muted' },
+                { label: 'Events', value: activeEvents, detail: `${eventItems.length} total`, icon: Calendar, tone: 'text-sidebar-muted' },
+                { label: 'TV screens', value: activeDevices, detail: `${devices.length} registered`, icon: Tv, tone: 'text-sidebar-muted' },
               ].map((metric) => {
                 const Icon = metric.icon;
                 return (
                   <div key={metric.label} className="rounded-2xl border border-white/10 bg-white/[0.055] p-3.5 backdrop-blur-sm">
                     <div className="flex items-center justify-between">
                       <Icon className={`h-4 w-4 ${metric.tone}`} />
-                      <span className="text-[10px] font-bold uppercase tracking-widest text-slate-400">{metric.label}</span>
+                      <span className="text-[10px] font-bold text-ink-subtle">{metric.label}</span>
                     </div>
                     <div className="mt-3 flex items-end justify-between gap-2">
                       <span className="text-2xl font-bold tabular-nums">{metric.value}</span>
-                      <span className="pb-0.5 text-[11px] text-slate-400">{metric.detail}</span>
+                      <span className="pb-0.5 text-[11px] text-ink-subtle">{metric.detail}</span>
                     </div>
                   </div>
                 );
@@ -753,46 +794,46 @@ export default function TVDisplayPage({ onMenuChange }: { onMenuChange?: (id: st
         </section>
 
         {loadError && (
-          <div role="status" className="flex items-start gap-3 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3.5 text-amber-900 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-100">
+          <div role="status" className="flex items-start gap-3 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3.5 text-amber-900">
             <AlertTriangle className="mt-0.5 h-5 w-5 flex-none" />
             <div className="flex-1">
               <p className="text-sm font-bold">Some information could not be refreshed</p>
               <p className="mt-0.5 text-xs leading-5 opacity-80">{loadError}</p>
             </div>
-            <button type="button" onClick={handleRefresh} className="rounded-lg px-3 py-1.5 text-xs font-bold hover:bg-amber-100 dark:hover:bg-white/10">
+            <button type="button" onClick={handleRefresh} className="rounded-lg px-3 py-1.5 text-xs font-bold hover:bg-amber-100">
               Try again
             </button>
           </div>
         )}
 
         {/* Urgent broadcast control */}
-        <section className={`overflow-hidden rounded-3xl border bg-white shadow-sm dark:bg-[#111418] ${
+        <section className={`overflow-hidden rounded-3xl border bg-surface shadow-sm  ${
           breakingNewsActive
-            ? 'border-red-300 dark:border-red-500/40'
-            : 'border-slate-200 dark:border-[#3d4951]'
+            ? 'border-danger/25 '
+            : 'border-line '
         }`}>
-          <div className={`h-1 ${breakingNewsActive ? 'bg-red-500' : 'bg-[#0b7f72]'}`} />
+          <div className={`h-1 ${breakingNewsActive ? 'bg-danger' : 'bg-brand'}`} />
           <div className="p-5 sm:p-6">
             <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
               <div className="flex items-start gap-3.5">
                 <div className={`flex h-11 w-11 flex-none items-center justify-center rounded-2xl ${
                   breakingNewsActive
-                    ? 'bg-red-600 text-white shadow-lg shadow-red-600/15'
-                    : 'bg-[#e7f5f2] text-[#0b7f72] dark:bg-[#0b7f72]/20 dark:text-[#77d3c9]'
+                    ? 'bg-danger text-white shadow-lg shadow-red-600/15'
+                    : 'bg-brand-soft text-brand  '
                 }`}>
                   <Megaphone className="h-5 w-5" />
                 </div>
                 <div>
                   <div className="flex flex-wrap items-center gap-2">
-                    <h2 className="text-lg font-bold text-slate-900 dark:text-white">Urgent broadcast</h2>
+                    <h2 className="text-lg font-bold text-ink">Urgent broadcast</h2>
                     {breakingNewsActive && (
-                      <span className="inline-flex items-center gap-1.5 rounded-full bg-red-100 px-2.5 py-1 text-[11px] font-bold uppercase tracking-wide text-red-700 dark:bg-red-500/15 dark:text-red-300">
+                      <span className="inline-flex items-center gap-1.5 rounded-full bg-red-100 px-2.5 py-1 text-[11px] font-bold text-danger">
                         <Activity className="h-3 w-3" />
                         Live on {activeBreakingTargets.length} {activeBreakingTargets.length === 1 ? 'target' : 'targets'}
                       </span>
                     )}
                   </div>
-                  <p className="mt-1 max-w-2xl text-sm leading-5 text-slate-500 dark:text-[#b1a7a6]">
+                  <p className="mt-1 max-w-2xl text-sm leading-5 text-ink-muted">
                     {breakingNewsActive
                       ? 'The urgent message temporarily replaces ticker and headline content on each selected screen.'
                       : 'Use only for time-sensitive department notices that must immediately take priority on screen.'}
@@ -800,7 +841,7 @@ export default function TVDisplayPage({ onMenuChange }: { onMenuChange?: (id: st
                 </div>
               </div>
               {breakingNewsActive && (
-                <div className="inline-flex w-fit items-center gap-2 rounded-full border border-red-200 bg-red-50 px-3 py-1.5 text-xs font-semibold text-red-700 dark:border-red-500/30 dark:bg-red-500/10 dark:text-red-200">
+                <div className="inline-flex w-fit items-center gap-2 rounded-full border border-danger/25 bg-danger-soft px-3 py-1.5 text-xs font-semibold text-danger">
                   <Radio className="h-3.5 w-3.5" />
                   Broadcast active
                 </div>
@@ -810,17 +851,17 @@ export default function TVDisplayPage({ onMenuChange }: { onMenuChange?: (id: st
             {activeBreakingTargets.length > 0 && (
               <div className="mt-5 grid gap-2">
                 {activeBreakingTargets.map((item) => (
-                  <div key={item.target} className="flex flex-col gap-3 rounded-2xl border border-red-200 bg-red-50/80 px-4 py-3 sm:flex-row sm:items-center dark:border-red-500/20 dark:bg-red-500/10">
-                    <span className="w-fit rounded-lg bg-red-600 px-2.5 py-1 text-[11px] font-bold uppercase tracking-wide text-white">
+                  <div key={item.target} className="flex flex-col gap-3 rounded-2xl border border-danger/25 bg-red-50/80 px-4 py-3 sm:flex-row sm:items-center">
+                    <span className="w-fit rounded-lg bg-danger px-2.5 py-1 text-[11px] font-bold text-white">
                       {item.target === 'all' ? 'All TVs' : item.target}
                     </span>
-                    <p className="min-w-0 flex-1 truncate text-sm font-semibold text-red-900 dark:text-red-100">{item.text}</p>
-                    <span className="font-mono text-xs font-bold tabular-nums text-red-600 dark:text-red-300">{item.timeLeft}</span>
+                    <p className="min-w-0 flex-1 truncate text-sm font-semibold text-red-900">{item.text}</p>
+                    <span className="font-mono text-xs font-bold tabular-nums text-danger">{item.timeLeft}</span>
                     <button
                       type="button"
                       onClick={() => handleDeactivateBreakingNews(item.target)}
                       disabled={activatingBreaking}
-                      className="min-h-9 rounded-lg border border-red-300 bg-white px-3 text-xs font-bold text-red-700 transition-colors hover:bg-red-100 focus:outline-none focus:ring-2 focus:ring-red-400 disabled:opacity-50 dark:border-red-500/30 dark:bg-transparent dark:text-red-200 dark:hover:bg-red-500/10"
+                      className="min-h-9 rounded-lg border border-danger/25 bg-surface px-3 text-xs font-bold text-danger transition-colors hover:bg-red-100 focus:outline-none focus:ring-2 focus:ring-red-400 disabled:opacity-50"
                     >
                       End broadcast
                     </button>
@@ -829,11 +870,11 @@ export default function TVDisplayPage({ onMenuChange }: { onMenuChange?: (id: st
               </div>
             )}
 
-            <div className="mt-5 grid grid-cols-1 gap-3 border-t border-slate-100 pt-5 lg:grid-cols-[minmax(0,1fr)_220px_150px_140px] dark:border-white/10">
+            <div className="mt-5 grid grid-cols-1 gap-3 border-t border-line pt-5 lg:grid-cols-[minmax(0,1fr)_220px_150px_140px]">
               <label className="min-w-0">
-                <span className="mb-1.5 flex items-center justify-between text-xs font-bold text-slate-700 dark:text-slate-200">
+                <span className="mb-1.5 flex items-center justify-between text-xs font-bold text-ink">
                   Message
-                  <span className="font-medium text-slate-400">{breakingNewsText.length}/180</span>
+                  <span className="font-medium text-ink-subtle">{breakingNewsText.length}/180</span>
                 </span>
                 <input
                   type="text"
@@ -846,15 +887,15 @@ export default function TVDisplayPage({ onMenuChange }: { onMenuChange?: (id: st
                     }
                   }}
                   placeholder="Type a concise, actionable headline…"
-                  className="min-h-11 w-full rounded-xl border border-slate-200 bg-white px-3.5 text-sm text-slate-900 outline-none transition focus:border-red-400 focus:ring-4 focus:ring-red-100 dark:border-[#3d4951] dark:bg-[#0b0d10] dark:text-white dark:focus:ring-red-500/10"
+                  className="min-h-11 w-full rounded-xl border border-line bg-surface px-3.5 text-sm text-ink outline-none transition focus:border-red-400 focus:ring-4 focus:ring-danger/20"
                 />
               </label>
               <label>
-                <span className="mb-1.5 block text-xs font-bold text-slate-700 dark:text-slate-200">Target screens</span>
+                <span className="mb-1.5 block text-xs font-bold text-ink">Target screens</span>
                 <select
                   value={breakingNewsTarget}
                   onChange={(e) => setBreakingNewsTarget(e.target.value)}
-                  className="min-h-11 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm font-medium text-slate-900 outline-none transition focus:border-red-400 focus:ring-4 focus:ring-red-100 dark:border-[#3d4951] dark:bg-[#0b0d10] dark:text-white dark:focus:ring-red-500/10"
+                  className="min-h-11 w-full rounded-xl border border-line bg-surface px-3 text-sm font-medium text-ink outline-none transition focus:border-red-400 focus:ring-4 focus:ring-danger/20"
                 >
                   <option value="all">All active TVs</option>
                   {devices.filter((device) => device.is_active).map((device) => (
@@ -865,7 +906,7 @@ export default function TVDisplayPage({ onMenuChange }: { onMenuChange?: (id: st
                 </select>
               </label>
               <label>
-                <span className="mb-1.5 block text-xs font-bold text-slate-700 dark:text-slate-200">Duration</span>
+                <span className="mb-1.5 block text-xs font-bold text-ink">Duration</span>
                 <div className="relative">
                   <input
                     type="number"
@@ -873,9 +914,9 @@ export default function TVDisplayPage({ onMenuChange }: { onMenuChange?: (id: st
                     max={1440}
                     value={breakingNewsDurationInput}
                     onChange={(e) => setBreakingNewsDurationInput(e.target.value)}
-                    className="min-h-11 w-full rounded-xl border border-slate-200 bg-white px-3 pr-12 text-sm font-semibold tabular-nums text-slate-900 outline-none transition focus:border-red-400 focus:ring-4 focus:ring-red-100 dark:border-[#3d4951] dark:bg-[#0b0d10] dark:text-white dark:focus:ring-red-500/10"
+                    className="min-h-11 w-full rounded-xl border border-line bg-surface px-3 pr-12 text-sm font-semibold tabular-nums text-ink outline-none transition focus:border-red-400 focus:ring-4 focus:ring-danger/20"
                   />
-                  <span className="pointer-events-none absolute inset-y-0 right-3 flex items-center text-xs font-medium text-slate-400">min</span>
+                  <span className="pointer-events-none absolute inset-y-0 right-3 flex items-center text-xs font-medium text-ink-subtle">min</span>
                 </div>
               </label>
               <div className="flex items-end">
@@ -883,7 +924,7 @@ export default function TVDisplayPage({ onMenuChange }: { onMenuChange?: (id: st
                   type="button"
                   onClick={handleActivateBreakingNews}
                   disabled={activatingBreaking || !breakingNewsText.trim() || !breakingNewsDurationInput.trim()}
-                  className="inline-flex min-h-11 w-full items-center justify-center gap-2 rounded-xl bg-red-600 px-4 text-sm font-bold text-white shadow-sm transition-colors hover:bg-red-700 focus:outline-none focus:ring-4 focus:ring-red-200 disabled:cursor-not-allowed disabled:opacity-45 dark:focus:ring-red-500/20"
+                  className="inline-flex min-h-11 w-full items-center justify-center gap-2 rounded-xl bg-danger px-4 text-sm font-bold text-white shadow-sm transition-colors hover:bg-danger/90 focus:outline-none focus:ring-4 focus:ring-red-200 disabled:cursor-not-allowed disabled:opacity-45"
                 >
                   <Radio className="h-4 w-4" />
                   {activatingBreaking ? 'Publishing…' : 'Go live'}
@@ -894,7 +935,7 @@ export default function TVDisplayPage({ onMenuChange }: { onMenuChange?: (id: st
         </section>
 
         {/* Content navigation */}
-        <nav aria-label="TV content sections" className="rounded-2xl border border-slate-200 bg-white p-1.5 shadow-sm dark:border-[#3d4951] dark:bg-[#111418]">
+        <nav aria-label="TV content sections" className="rounded-2xl border border-line bg-surface p-1.5 shadow-sm">
           <div role="tablist" className="flex gap-1 overflow-x-auto">
             {adminTabs.map((tab) => {
               const Icon = tab.icon;
@@ -910,17 +951,17 @@ export default function TVDisplayPage({ onMenuChange }: { onMenuChange?: (id: st
                     setContentSearch('');
                     setVisibilityFilter('all');
                   }}
-                  className={`flex min-h-11 flex-1 items-center justify-center gap-2 whitespace-nowrap rounded-xl px-3 text-sm font-semibold transition-colors focus:outline-none focus:ring-2 focus:ring-[#0b7f72] focus:ring-offset-2 dark:focus:ring-offset-[#111418] ${
+                  className={`flex min-h-11 flex-1 items-center justify-center gap-2 whitespace-nowrap rounded-xl px-3 text-sm font-semibold transition-colors focus:outline-none focus:ring-2 focus:ring-brand/50 focus:ring-offset-2  ${
                     selected
-                      ? 'bg-[#0f2947] text-white shadow-sm'
-                      : 'text-slate-500 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-white/5 dark:hover:text-white'
+                      ? 'bg-brand text-white shadow-sm'
+                      : 'text-ink-muted hover:bg-surface-sunken hover:text-ink   '
                   }`}
                 >
-                  <Icon className={`h-4 w-4 ${selected ? 'text-[#85d5cc]' : ''}`} />
+                  <Icon className={`h-4 w-4 ${selected ? 'text-brand-fg' : ''}`} />
                   <span className="hidden sm:inline">{tab.label}</span>
                   <span className="sm:hidden">{tab.shortLabel}</span>
                   <span className={`rounded-full px-2 py-0.5 text-[11px] font-bold tabular-nums ${
-                    selected ? 'bg-white/12 text-white' : 'bg-slate-100 text-slate-500 dark:bg-white/10 dark:text-slate-300'
+                    selected ? 'bg-white/12 text-white' : 'bg-surface-sunken text-ink-muted  '
                   }`}>
                     {tab.count}
                   </span>
@@ -931,34 +972,34 @@ export default function TVDisplayPage({ onMenuChange }: { onMenuChange?: (id: st
         </nav>
 
         {activeTab !== 'devices' && (
-          <div className="flex flex-col gap-3 rounded-2xl border border-slate-200 bg-white p-3 shadow-sm sm:flex-row sm:items-center dark:border-[#3d4951] dark:bg-[#111418]">
+          <div className="flex flex-col gap-3 rounded-2xl border border-line bg-surface p-3 shadow-sm sm:flex-row sm:items-center">
             <label className="relative min-w-0 flex-1">
               <span className="sr-only">Search {activeTab}</span>
-              <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+              <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-subtle" />
               <input
                 type="search"
                 value={contentSearch}
                 onChange={(event) => setContentSearch(event.target.value)}
                 placeholder={`Search ${activeTab} by title, message or target…`}
-                className="min-h-11 w-full rounded-xl border border-slate-200 bg-slate-50 pl-10 pr-10 text-sm text-slate-900 outline-none transition focus:border-[#0b7f72] focus:bg-white focus:ring-4 focus:ring-[#0b7f72]/10 dark:border-[#3d4951] dark:bg-[#0b0d10] dark:text-white dark:focus:border-[#38a99d]"
+                className="min-h-11 w-full rounded-xl border border-line bg-surface-muted pl-10 pr-10 text-sm text-ink outline-none transition focus:border-brand focus:bg-white focus:ring-4 focus:ring-brand/25"
               />
               {contentSearch && (
                 <button
                   type="button"
                   onClick={() => setContentSearch('')}
                   aria-label="Clear search"
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-lg p-1.5 text-slate-400 hover:bg-slate-200 hover:text-slate-700 dark:hover:bg-white/10 dark:hover:text-white"
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-lg p-1.5 text-ink-subtle hover:bg-surface-sunken hover:text-ink"
                 >
                   <X className="h-3.5 w-3.5" />
                 </button>
               )}
             </label>
             <label className="flex items-center gap-2">
-              <span className="text-xs font-bold text-slate-500 dark:text-slate-400">Visibility</span>
+              <span className="text-xs font-bold text-ink-muted">Visibility</span>
               <select
                 value={visibilityFilter}
                 onChange={(event) => setVisibilityFilter(event.target.value as typeof visibilityFilter)}
-                className="min-h-11 rounded-xl border border-slate-200 bg-white px-3 text-sm font-semibold text-slate-700 outline-none focus:border-[#0b7f72] focus:ring-4 focus:ring-[#0b7f72]/10 dark:border-[#3d4951] dark:bg-[#0b0d10] dark:text-white"
+                className="min-h-11 rounded-xl border border-line bg-surface px-3 text-sm font-semibold text-ink outline-none focus:border-brand focus:ring-4 focus:ring-brand/25"
               >
                 <option value="all">All content</option>
                 <option value="active">Active only</option>
@@ -971,119 +1012,119 @@ export default function TVDisplayPage({ onMenuChange }: { onMenuChange?: (id: st
       {/* ══════ Announcement Form Modal ══════ */}
       <AnimatePresence>
       {showForm && (
-        <div className="fixed inset-0 bg-black/80 backdrop-blur-sm flex items-center justify-center z-50 p-4">
-          <motion.div 
+        <div className="fixed inset-0 bg-[rgb(8_20_15/0.55)] backdrop-blur-sm flex items-center justify-center z-50 p-4">
+          <motion.div
             initial={{ opacity: 0, scale: 0.95 }}
             animate={{ opacity: 1, scale: 1 }}
             exit={{ opacity: 0, scale: 0.95 }}
-            className="bg-white dark:bg-[#161a1d] rounded-2xl shadow-2xl w-full max-w-lg max-h-[90vh] overflow-y-auto border border-gray-200 dark:border-[#3d4951]"
+            className="bg-surface rounded-2xl shadow-2xl w-full max-w-lg max-h-[90vh] overflow-y-auto border border-line"
           >
-            <div className="p-6 border-b border-gray-200 dark:border-[#3d4951]">
-              <h2 className="text-xl font-bold text-gray-700 dark:text-white">
+            <div className="p-6 border-b border-line">
+              <h2 className="text-xl font-bold text-ink">
                 {editingId ? 'Edit Announcement' : 'Create New Announcement'}
               </h2>
             </div>
             <form onSubmit={handleSubmit} className="p-6 space-y-5">
               <div>
-                <label className="block text-sm font-medium text-gray-700 dark:text-[#d3d3d3] mb-2">Title *</label>
+                <label className="block text-sm font-medium text-ink mb-2">Title *</label>
                 <input
                   type="text"
                   value={formData.title}
                   onChange={(e) => setFormData({ ...formData, title: e.target.value })}
                   placeholder="Enter announcement title"
-                  className="w-full px-4 py-3 border border-gray-200 dark:border-[#3d4951] rounded-lg bg-white dark:bg-[#0b090a] text-gray-700 dark:text-white placeholder-gray-400 dark:placeholder-[#b1a7a6]/60 focus:ring-2 focus:ring-indigo-300 dark:focus:ring-red-400 focus:border-transparent transition-all"
+                  className="w-full px-4 py-3 border border-line rounded-lg bg-surface text-ink placeholder-ink-subtle focus:ring-2 focus:ring-brand/25 focus:border-transparent transition-all"
                   required
                 />
               </div>
               <div>
-                <label className="block text-sm font-medium text-gray-700 dark:text-[#d3d3d3] mb-2">Content *</label>
+                <label className="block text-sm font-medium text-ink mb-2">Content *</label>
                 <textarea
                   value={formData.content}
                   onChange={(e) => setFormData({ ...formData, content: e.target.value })}
                   placeholder="Enter announcement details"
                   rows={4}
-                  className="w-full px-4 py-3 border border-gray-200 dark:border-[#3d4951] rounded-lg bg-white dark:bg-[#0b090a] text-gray-700 dark:text-white placeholder-gray-400 dark:placeholder-[#b1a7a6]/60 focus:ring-2 focus:ring-indigo-300 dark:focus:ring-red-400 focus:border-transparent transition-all resize-none"
+                  className="w-full px-4 py-3 border border-line rounded-lg bg-surface text-ink placeholder-ink-subtle focus:ring-2 focus:ring-brand/25 focus:border-transparent transition-all resize-none"
                   required
                 />
               </div>
               <div className="grid grid-cols-2 gap-4">
                 <div>
-                  <label className="block text-sm font-medium text-gray-700 dark:text-[#d3d3d3] mb-2">Type</label>
+                  <label className="block text-sm font-medium text-ink mb-2">Type</label>
                   <select
                     value={formData.type}
                     onChange={(e) => setFormData({ ...formData, type: e.target.value as TvAnnouncementType })}
-                    className="w-full px-4 py-3 border border-gray-200 dark:border-[#3d4951] rounded-lg bg-white dark:bg-[#0b090a] text-gray-700 dark:text-white focus:ring-2 focus:ring-indigo-300 dark:focus:ring-red-400 focus:border-transparent transition-all"
+                    className="w-full px-4 py-3 border border-line rounded-lg bg-surface text-ink focus:ring-2 focus:ring-brand/25 focus:border-transparent transition-all"
                   >
-                    <option value="notice" className="bg-white dark:bg-[#161a1d]">Notice</option>
-                    <option value="class-test" className="bg-white dark:bg-[#161a1d]">Class Test</option>
-                    <option value="assignment" className="bg-white dark:bg-[#161a1d]">Assignment</option>
-                    <option value="lab-test" className="bg-white dark:bg-[#161a1d]">Lab Test</option>
-                    <option value="quiz" className="bg-white dark:bg-[#161a1d]">Quiz</option>
-                    <option value="event" className="bg-white dark:bg-[#161a1d]">Event</option>
-                    <option value="other" className="bg-white dark:bg-[#161a1d]">Other</option>
+                    <option value="notice" className="bg-surface">Notice</option>
+                    <option value="class-test" className="bg-surface">Class Test</option>
+                    <option value="assignment" className="bg-surface">Assignment</option>
+                    <option value="lab-test" className="bg-surface">Lab Test</option>
+                    <option value="quiz" className="bg-surface">Quiz</option>
+                    <option value="event" className="bg-surface">Event</option>
+                    <option value="other" className="bg-surface">Other</option>
                   </select>
                 </div>
                 <div>
-                  <label className="block text-sm font-medium text-gray-700 dark:text-[#d3d3d3] mb-2">Priority</label>
+                  <label className="block text-sm font-medium text-ink mb-2">Priority</label>
                   <select
                     value={formData.priority}
                     onChange={(e) => setFormData({ ...formData, priority: e.target.value as TvAnnouncementPriority })}
-                    className="w-full px-4 py-3 border border-gray-200 dark:border-[#3d4951] rounded-lg bg-white dark:bg-[#0b090a] text-gray-700 dark:text-white focus:ring-2 focus:ring-indigo-300 dark:focus:ring-red-400 focus:border-transparent transition-all"
+                    className="w-full px-4 py-3 border border-line rounded-lg bg-surface text-ink focus:ring-2 focus:ring-brand/25 focus:border-transparent transition-all"
                   >
-                    <option value="low" className="bg-[#161a1d]">Low</option>
-                    <option value="medium" className="bg-[#161a1d]">Medium</option>
-                    <option value="high" className="bg-[#161a1d]">High</option>
+                    <option value="low">Low</option>
+                    <option value="medium">Medium</option>
+                    <option value="high">High</option>
                   </select>
                 </div>
               </div>
               <div className="grid grid-cols-3 gap-4">
                 <div>
-                  <label className="block text-sm font-medium text-gray-700 dark:text-[#d3d3d3] mb-2">Course Code</label>
+                  <label className="block text-sm font-medium text-ink mb-2">Course Code</label>
                   <input
                     type="text"
                     value={formData.course_code}
                     onChange={(e) => setFormData({ ...formData, course_code: e.target.value })}
                     placeholder="e.g., CSE 3201"
-                    className="w-full px-4 py-3 border border-gray-200 dark:border-[#3d4951] rounded-lg bg-white dark:bg-[#0b090a] text-gray-700 dark:text-white placeholder-gray-400 dark:placeholder-[#b1a7a6]/60 focus:ring-2 focus:ring-indigo-300 dark:focus:ring-red-400 focus:border-transparent transition-all"
+                    className="w-full px-4 py-3 border border-line rounded-lg bg-surface text-ink placeholder-ink-subtle focus:ring-2 focus:ring-brand/25 focus:border-transparent transition-all"
                   />
                 </div>
                 <div>
-                  <label className="block text-sm font-medium text-gray-700 dark:text-[#d3d3d3] mb-2">Scheduled Date</label>
+                  <label className="block text-sm font-medium text-ink mb-2">Scheduled Date</label>
                   <input
                     type="date"
                     value={formData.scheduled_date}
                     onChange={(e) => setFormData({ ...formData, scheduled_date: e.target.value })}
-                    className="w-full px-4 py-3 border border-gray-200 dark:border-[#3d4951] rounded-lg bg-white dark:bg-[#0b090a] text-gray-700 dark:text-white focus:ring-2 focus:ring-indigo-300 dark:focus:ring-red-400 focus:border-transparent transition-all"
+                    className="w-full px-4 py-3 border border-line rounded-lg bg-surface text-ink focus:ring-2 focus:ring-brand/25 focus:border-transparent transition-all"
                   />
                 </div>
                 <div>
-                  <label className="block text-sm font-medium text-gray-700 dark:text-[#d3d3d3] mb-2">TV Target</label>
+                  <label className="block text-sm font-medium text-ink mb-2">TV Target</label>
                   <select
                     value={formData.target}
                     onChange={(e) => setFormData({ ...formData, target: e.target.value as TvTarget })}
-                    className="w-full px-4 py-3 border border-gray-200 dark:border-[#3d4951] rounded-lg bg-white dark:bg-[#0b090a] text-gray-700 dark:text-white focus:ring-2 focus:ring-indigo-300 dark:focus:ring-red-400 focus:border-transparent transition-all"
+                    className="w-full px-4 py-3 border border-line rounded-lg bg-surface text-ink focus:ring-2 focus:ring-brand/25 focus:border-transparent transition-all"
                   >
-                    <option value="all" className="bg-white dark:bg-[#161a1d]">All TVs</option>
+                    <option value="all" className="bg-surface">All TVs</option>
                     {devices.filter(d => d.is_active).map(d => (
-                      <option key={d.id} value={d.name} className="bg-white dark:bg-[#161a1d]">
+                      <option key={d.id} value={d.name} className="bg-surface">
                         {d.name}{d.label ? ` — ${d.label}` : ''}
                       </option>
                     ))}
                   </select>
                 </div>
               </div>
-              <div className="flex gap-3 pt-4 border-t border-gray-200 dark:border-[#3d4951]">
+              <div className="flex gap-3 pt-4 border-t border-line">
                 <button
                   type="button"
                   onClick={resetForm}
-                  className="flex-1 px-4 py-3 border border-gray-200 dark:border-[#3d4951] rounded-lg text-gray-700 dark:text-[#d3d3d3] hover:bg-gray-50 dark:hover:bg-[#0b090a] font-medium transition-colors"
+                  className="flex-1 px-4 py-3 border border-line rounded-lg text-ink hover:bg-surface-muted font-medium transition-colors"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
                   disabled={saving}
-                  className="flex-1 px-4 py-3 bg-slate-800 hover:bg-slate-700 text-white rounded-lg font-medium transition-colors disabled:opacity-50"
+                  className="flex-1 px-4 py-3 bg-brand hover:bg-brand-hover text-white rounded-lg font-medium transition-colors disabled:opacity-50"
                 >
                   {saving ? 'Saving...' : editingId ? 'Update' : 'Create'}
                 </button>
@@ -1097,48 +1138,48 @@ export default function TVDisplayPage({ onMenuChange }: { onMenuChange?: (id: st
       {/* ══════ Ticker Form Modal ══════ */}
       <AnimatePresence>
       {showTickerForm && (
-        <div className="fixed inset-0 bg-black/80 backdrop-blur-sm flex items-center justify-center z-50 p-4">
-          <motion.div 
+        <div className="fixed inset-0 bg-[rgb(8_20_15/0.55)] backdrop-blur-sm flex items-center justify-center z-50 p-4">
+          <motion.div
             initial={{ opacity: 0, scale: 0.95 }}
             animate={{ opacity: 1, scale: 1 }}
             exit={{ opacity: 0, scale: 0.95 }}
-            className="bg-white dark:bg-[#161a1d] rounded-2xl shadow-2xl w-full max-w-lg max-h-[90vh] overflow-y-auto border border-gray-200 dark:border-[#3d4951]"
+            className="bg-surface rounded-2xl shadow-2xl w-full max-w-lg max-h-[90vh] overflow-y-auto border border-line"
           >
-            <div className="p-6 border-b border-gray-200 dark:border-[#3d4951]">
-              <h2 className="text-xl font-bold text-gray-700 dark:text-white">
+            <div className="p-6 border-b border-line">
+              <h2 className="text-xl font-bold text-ink">
                 {editingTickerId ? 'Edit Ticker Item' : 'Create New Ticker Item'}
               </h2>
             </div>
             <form onSubmit={handleTickerSubmit} className="p-6 space-y-5">
               <div>
-                <label className="block text-sm font-medium text-gray-700 dark:text-[#d3d3d3] mb-2">Label *</label>
+                <label className="block text-sm font-medium text-ink mb-2">Label *</label>
                 <input
                   type="text"
                   value={tickerFormData.label}
                   onChange={(e) => setTickerFormData({ ...tickerFormData, label: e.target.value })}
                   placeholder="e.g., SPECIAL UPDATE"
-                  className="w-full px-4 py-3 border border-gray-200 dark:border-[#3d4951] rounded-lg bg-white dark:bg-[#0b090a] text-gray-700 dark:text-white placeholder-gray-400 dark:placeholder-[#b1a7a6]/60 focus:ring-2 focus:ring-indigo-300 dark:focus:ring-red-400 focus:border-transparent transition-all"
+                  className="w-full px-4 py-3 border border-line rounded-lg bg-surface text-ink placeholder-ink-subtle focus:ring-2 focus:ring-brand/25 focus:border-transparent transition-all"
                   required
                 />
               </div>
               <div>
-                <label className="block text-sm font-medium text-gray-700 dark:text-[#d3d3d3] mb-2">Text *</label>
+                <label className="block text-sm font-medium text-ink mb-2">Text *</label>
                 <textarea
                   value={tickerFormData.text}
                   onChange={(e) => setTickerFormData({ ...tickerFormData, text: e.target.value })}
                   placeholder="Ticker scrolling text"
                   rows={3}
-                  className="w-full px-4 py-3 border border-gray-200 dark:border-[#3d4951] rounded-lg bg-white dark:bg-[#0b090a] text-gray-700 dark:text-white placeholder-gray-400 dark:placeholder-[#b1a7a6]/60 focus:ring-2 focus:ring-indigo-300 dark:focus:ring-red-400 focus:border-transparent transition-all resize-none"
+                  className="w-full px-4 py-3 border border-line rounded-lg bg-surface text-ink placeholder-ink-subtle focus:ring-2 focus:ring-brand/25 focus:border-transparent transition-all resize-none"
                   required
                 />
               </div>
               <div className="grid grid-cols-3 gap-4">
                 <div>
-                  <label className="block text-sm font-medium text-gray-700 dark:text-[#d3d3d3] mb-2">Type</label>
+                  <label className="block text-sm font-medium text-ink mb-2">Type</label>
                   <select
                     value={tickerFormData.type}
                     onChange={(e) => setTickerFormData({ ...tickerFormData, type: e.target.value as TvAnnouncementType })}
-                    className="w-full px-4 py-3 border border-gray-200 dark:border-[#3d4951] rounded-lg bg-white dark:bg-[#0b090a] text-gray-700 dark:text-white focus:ring-2 focus:ring-indigo-300 dark:focus:ring-red-400 focus:border-transparent transition-all"
+                    className="w-full px-4 py-3 border border-line rounded-lg bg-surface text-ink focus:ring-2 focus:ring-brand/25 focus:border-transparent transition-all"
                   >
                     <option value="notice">Notice</option>
                     <option value="class-test">Class Test</option>
@@ -1149,20 +1190,20 @@ export default function TVDisplayPage({ onMenuChange }: { onMenuChange?: (id: st
                   </select>
                 </div>
                 <div>
-                  <label className="block text-sm font-medium text-gray-700 dark:text-[#d3d3d3] mb-2">Sort Order</label>
+                  <label className="block text-sm font-medium text-ink mb-2">Sort Order</label>
                   <input
                     type="number"
                     value={tickerFormData.sort_order}
                     onChange={(e) => setTickerFormData({ ...tickerFormData, sort_order: parseInt(e.target.value) || 0 })}
-                    className="w-full px-4 py-3 border border-gray-200 dark:border-[#3d4951] rounded-lg bg-white dark:bg-[#0b090a] text-gray-700 dark:text-white focus:ring-2 focus:ring-indigo-300 dark:focus:ring-red-400 focus:border-transparent transition-all"
+                    className="w-full px-4 py-3 border border-line rounded-lg bg-surface text-ink focus:ring-2 focus:ring-brand/25 focus:border-transparent transition-all"
                   />
                 </div>
                 <div>
-                  <label className="block text-sm font-medium text-gray-700 dark:text-[#d3d3d3] mb-2">TV Target</label>
+                  <label className="block text-sm font-medium text-ink mb-2">TV Target</label>
                   <select
                     value={tickerFormData.target}
                     onChange={(e) => setTickerFormData({ ...tickerFormData, target: e.target.value as TvTarget })}
-                    className="w-full px-4 py-3 border border-gray-200 dark:border-[#3d4951] rounded-lg bg-white dark:bg-[#0b090a] text-gray-700 dark:text-white focus:ring-2 focus:ring-indigo-300 dark:focus:ring-red-400 focus:border-transparent transition-all"
+                    className="w-full px-4 py-3 border border-line rounded-lg bg-surface text-ink focus:ring-2 focus:ring-brand/25 focus:border-transparent transition-all"
                   >
                     <option value="all">All TVs</option>
                     {devices.filter(d => d.is_active).map(d => (
@@ -1172,20 +1213,20 @@ export default function TVDisplayPage({ onMenuChange }: { onMenuChange?: (id: st
                 </div>
               </div>
               <div>
-                <label className="block text-sm font-medium text-gray-700 dark:text-[#d3d3d3] mb-2">Course Code</label>
+                <label className="block text-sm font-medium text-ink mb-2">Course Code</label>
                 <input
                   type="text"
                   value={tickerFormData.course_code}
                   onChange={(e) => setTickerFormData({ ...tickerFormData, course_code: e.target.value })}
                   placeholder="e.g., CSE 3201"
-                  className="w-full px-4 py-3 border border-gray-200 dark:border-[#3d4951] rounded-lg bg-white dark:bg-[#0b090a] text-gray-700 dark:text-white placeholder-gray-400 dark:placeholder-[#b1a7a6]/60 focus:ring-2 focus:ring-indigo-300 dark:focus:ring-red-400 focus:border-transparent transition-all"
+                  className="w-full px-4 py-3 border border-line rounded-lg bg-surface text-ink placeholder-ink-subtle focus:ring-2 focus:ring-brand/25 focus:border-transparent transition-all"
                 />
               </div>
-              <div className="flex gap-3 pt-4 border-t border-gray-200 dark:border-[#3d4951]">
-                <button type="button" onClick={resetTickerForm} className="flex-1 px-4 py-3 border border-gray-200 dark:border-[#3d4951] rounded-lg text-gray-700 dark:text-[#d3d3d3] hover:bg-gray-50 dark:hover:bg-[#0b090a] font-medium transition-colors">
+              <div className="flex gap-3 pt-4 border-t border-line">
+                <button type="button" onClick={resetTickerForm} className="flex-1 px-4 py-3 border border-line rounded-lg text-ink hover:bg-surface-muted font-medium transition-colors">
                   Cancel
                 </button>
-                <button type="submit" disabled={saving} className="flex-1 px-4 py-3 bg-slate-800 hover:bg-slate-700 text-white rounded-lg font-medium transition-colors disabled:opacity-50">
+                <button type="submit" disabled={saving} className="flex-1 px-4 py-3 bg-brand hover:bg-brand-hover text-white rounded-lg font-medium transition-colors disabled:opacity-50">
                   {saving ? 'Saving...' : editingTickerId ? 'Update' : 'Create'}
                 </button>
               </div>
@@ -1198,63 +1239,63 @@ export default function TVDisplayPage({ onMenuChange }: { onMenuChange?: (id: st
       {/* ══════ Event Form Modal ══════ */}
       <AnimatePresence>
       {showEventForm && (
-        <div className="fixed inset-0 bg-black/80 backdrop-blur-sm flex items-center justify-center z-50 p-4">
+        <div className="fixed inset-0 bg-[rgb(8_20_15/0.55)] backdrop-blur-sm flex items-center justify-center z-50 p-4">
           <motion.div
             initial={{ opacity: 0, scale: 0.95 }}
             animate={{ opacity: 1, scale: 1 }}
             exit={{ opacity: 0, scale: 0.95 }}
-            className="bg-white dark:bg-[#161a1d] rounded-2xl shadow-2xl w-full max-w-2xl max-h-[90vh] overflow-y-auto border border-gray-200 dark:border-[#3d4951]"
+            className="bg-surface rounded-2xl shadow-2xl w-full max-w-2xl max-h-[90vh] overflow-y-auto border border-line"
           >
-            <div className="p-6 border-b border-gray-200 dark:border-[#3d4951]">
-              <h2 className="text-xl font-bold text-gray-700 dark:text-white">
+            <div className="p-6 border-b border-line">
+              <h2 className="text-xl font-bold text-ink">
                 {editingEventId ? 'Edit Event' : 'Create New Event'}
               </h2>
             </div>
             <form onSubmit={handleEventSubmit} className="p-6 space-y-5">
               <div>
-                <label className="block text-sm font-medium text-gray-700 dark:text-[#d3d3d3] mb-2">Title *</label>
-                <input type="text" value={eventFormData.title} onChange={(e) => setEventFormData({ ...eventFormData, title: e.target.value })} placeholder="Event title" className="w-full px-4 py-3 border border-gray-200 dark:border-[#3d4951] rounded-lg bg-white dark:bg-[#0b090a] text-gray-700 dark:text-white placeholder-gray-400 dark:placeholder-[#b1a7a6]/60 focus:ring-2 focus:ring-indigo-300 dark:focus:ring-red-400 focus:border-transparent transition-all" required />
+                <label className="block text-sm font-medium text-ink mb-2">Title *</label>
+                <input type="text" value={eventFormData.title} onChange={(e) => setEventFormData({ ...eventFormData, title: e.target.value })} placeholder="Event title" className="w-full px-4 py-3 border border-line rounded-lg bg-surface text-ink placeholder-ink-subtle focus:ring-2 focus:ring-brand/25 focus:border-transparent transition-all" required />
               </div>
               <div className="grid grid-cols-2 gap-4">
                 <div>
-                  <label className="block text-sm font-medium text-gray-700 dark:text-[#d3d3d3] mb-2">Subtitle</label>
-                  <input type="text" value={eventFormData.subtitle} onChange={(e) => setEventFormData({ ...eventFormData, subtitle: e.target.value })} placeholder="e.g., Annual Workshop" className="w-full px-4 py-3 border border-gray-200 dark:border-[#3d4951] rounded-lg bg-white dark:bg-[#0b090a] text-gray-700 dark:text-white placeholder-gray-400 dark:placeholder-[#b1a7a6]/60 focus:ring-2 focus:ring-indigo-300 dark:focus:ring-red-400 focus:border-transparent transition-all" />
+                  <label className="block text-sm font-medium text-ink mb-2">Subtitle</label>
+                  <input type="text" value={eventFormData.subtitle} onChange={(e) => setEventFormData({ ...eventFormData, subtitle: e.target.value })} placeholder="e.g., Annual Workshop" className="w-full px-4 py-3 border border-line rounded-lg bg-surface text-ink placeholder-ink-subtle focus:ring-2 focus:ring-brand/25 focus:border-transparent transition-all" />
                 </div>
                 <div>
-                  <label className="block text-sm font-medium text-gray-700 dark:text-[#d3d3d3] mb-2">Badge Text</label>
-                  <input type="text" value={eventFormData.badge_text} onChange={(e) => setEventFormData({ ...eventFormData, badge_text: e.target.value })} placeholder="e.g., KEYNOTE, NEW" className="w-full px-4 py-3 border border-gray-200 dark:border-[#3d4951] rounded-lg bg-white dark:bg-[#0b090a] text-gray-700 dark:text-white placeholder-gray-400 dark:placeholder-[#b1a7a6]/60 focus:ring-2 focus:ring-indigo-300 dark:focus:ring-red-400 focus:border-transparent transition-all" />
+                  <label className="block text-sm font-medium text-ink mb-2">Badge Text</label>
+                  <input type="text" value={eventFormData.badge_text} onChange={(e) => setEventFormData({ ...eventFormData, badge_text: e.target.value })} placeholder="e.g., KEYNOTE, NEW" className="w-full px-4 py-3 border border-line rounded-lg bg-surface text-ink placeholder-ink-subtle focus:ring-2 focus:ring-brand/25 focus:border-transparent transition-all" />
                 </div>
               </div>
               <div>
-                <label className="block text-sm font-medium text-gray-700 dark:text-[#d3d3d3] mb-2">Description</label>
-                <textarea value={eventFormData.description} onChange={(e) => setEventFormData({ ...eventFormData, description: e.target.value })} placeholder="Event description" rows={3} className="w-full px-4 py-3 border border-gray-200 dark:border-[#3d4951] rounded-lg bg-white dark:bg-[#0b090a] text-gray-700 dark:text-white placeholder-gray-400 dark:placeholder-[#b1a7a6]/60 focus:ring-2 focus:ring-indigo-300 dark:focus:ring-red-400 focus:border-transparent transition-all resize-none" />
+                <label className="block text-sm font-medium text-ink mb-2">Description</label>
+                <textarea value={eventFormData.description} onChange={(e) => setEventFormData({ ...eventFormData, description: e.target.value })} placeholder="Event description" rows={3} className="w-full px-4 py-3 border border-line rounded-lg bg-surface text-ink placeholder-ink-subtle focus:ring-2 focus:ring-brand/25 focus:border-transparent transition-all resize-none" />
               </div>
               <div className="grid grid-cols-2 gap-4">
                 <div>
-                  <label className="block text-sm font-medium text-gray-700 dark:text-[#d3d3d3] mb-2">Speaker Name</label>
-                  <input type="text" value={eventFormData.speaker_name} onChange={(e) => setEventFormData({ ...eventFormData, speaker_name: e.target.value })} placeholder="Speaker full name" className="w-full px-4 py-3 border border-gray-200 dark:border-[#3d4951] rounded-lg bg-white dark:bg-[#0b090a] text-gray-700 dark:text-white placeholder-gray-400 dark:placeholder-[#b1a7a6]/60 focus:ring-2 focus:ring-indigo-300 dark:focus:ring-red-400 focus:border-transparent transition-all" />
+                  <label className="block text-sm font-medium text-ink mb-2">Speaker Name</label>
+                  <input type="text" value={eventFormData.speaker_name} onChange={(e) => setEventFormData({ ...eventFormData, speaker_name: e.target.value })} placeholder="Speaker full name" className="w-full px-4 py-3 border border-line rounded-lg bg-surface text-ink placeholder-ink-subtle focus:ring-2 focus:ring-brand/25 focus:border-transparent transition-all" />
                 </div>
                 <div>
-                  <label className="block text-sm font-medium text-gray-700 dark:text-[#d3d3d3] mb-2">Location</label>
-                  <input type="text" value={eventFormData.location} onChange={(e) => setEventFormData({ ...eventFormData, location: e.target.value })} placeholder="e.g., Seminar Room 301" className="w-full px-4 py-3 border border-gray-200 dark:border-[#3d4951] rounded-lg bg-white dark:bg-[#0b090a] text-gray-700 dark:text-white placeholder-gray-400 dark:placeholder-[#b1a7a6]/60 focus:ring-2 focus:ring-indigo-300 dark:focus:ring-red-400 focus:border-transparent transition-all" />
+                  <label className="block text-sm font-medium text-ink mb-2">Location</label>
+                  <input type="text" value={eventFormData.location} onChange={(e) => setEventFormData({ ...eventFormData, location: e.target.value })} placeholder="e.g., Seminar Room 301" className="w-full px-4 py-3 border border-line rounded-lg bg-surface text-ink placeholder-ink-subtle focus:ring-2 focus:ring-brand/25 focus:border-transparent transition-all" />
                 </div>
               </div>
               <div className="grid grid-cols-4 gap-4">
                 <div>
-                  <label className="block text-sm font-medium text-gray-700 dark:text-[#d3d3d3] mb-2">Event Date</label>
-                  <input type="date" value={eventFormData.event_date} onChange={(e) => setEventFormData({ ...eventFormData, event_date: e.target.value })} className="w-full px-4 py-3 border border-gray-200 dark:border-[#3d4951] rounded-lg bg-white dark:bg-[#0b090a] text-gray-700 dark:text-white focus:ring-2 focus:ring-indigo-300 dark:focus:ring-red-400 focus:border-transparent transition-all" />
+                  <label className="block text-sm font-medium text-ink mb-2">Event Date</label>
+                  <input type="date" value={eventFormData.event_date} onChange={(e) => setEventFormData({ ...eventFormData, event_date: e.target.value })} className="w-full px-4 py-3 border border-line rounded-lg bg-surface text-ink focus:ring-2 focus:ring-brand/25 focus:border-transparent transition-all" />
                 </div>
                 <div>
-                  <label className="block text-sm font-medium text-gray-700 dark:text-[#d3d3d3] mb-2">Event Time</label>
-                  <input type="text" value={eventFormData.event_time} onChange={(e) => setEventFormData({ ...eventFormData, event_time: e.target.value })} placeholder="e.g., 10:00 AM" className="w-full px-4 py-3 border border-gray-200 dark:border-[#3d4951] rounded-lg bg-white dark:bg-[#0b090a] text-gray-700 dark:text-white placeholder-gray-400 dark:placeholder-[#b1a7a6]/60 focus:ring-2 focus:ring-indigo-300 dark:focus:ring-red-400 focus:border-transparent transition-all" />
+                  <label className="block text-sm font-medium text-ink mb-2">Event Time</label>
+                  <input type="text" value={eventFormData.event_time} onChange={(e) => setEventFormData({ ...eventFormData, event_time: e.target.value })} placeholder="e.g., 10:00 AM" className="w-full px-4 py-3 border border-line rounded-lg bg-surface text-ink placeholder-ink-subtle focus:ring-2 focus:ring-brand/25 focus:border-transparent transition-all" />
                 </div>
                 <div>
-                  <label className="block text-sm font-medium text-gray-700 dark:text-[#d3d3d3] mb-2">Display Order</label>
-                  <input type="number" value={eventFormData.display_order} onChange={(e) => setEventFormData({ ...eventFormData, display_order: parseInt(e.target.value) || 0 })} className="w-full px-4 py-3 border border-gray-200 dark:border-[#3d4951] rounded-lg bg-white dark:bg-[#0b090a] text-gray-700 dark:text-white focus:ring-2 focus:ring-indigo-300 dark:focus:ring-red-400 focus:border-transparent transition-all" />
+                  <label className="block text-sm font-medium text-ink mb-2">Display Order</label>
+                  <input type="number" value={eventFormData.display_order} onChange={(e) => setEventFormData({ ...eventFormData, display_order: parseInt(e.target.value) || 0 })} className="w-full px-4 py-3 border border-line rounded-lg bg-surface text-ink focus:ring-2 focus:ring-brand/25 focus:border-transparent transition-all" />
                 </div>
                 <div>
-                  <label className="block text-sm font-medium text-gray-700 dark:text-[#d3d3d3] mb-2">TV Target</label>
-                  <select value={eventFormData.target} onChange={(e) => setEventFormData({ ...eventFormData, target: e.target.value as TvTarget })} className="w-full px-4 py-3 border border-gray-200 dark:border-[#3d4951] rounded-lg bg-white dark:bg-[#0b090a] text-gray-700 dark:text-white focus:ring-2 focus:ring-indigo-300 dark:focus:ring-red-400 focus:border-transparent transition-all">
+                  <label className="block text-sm font-medium text-ink mb-2">TV Target</label>
+                  <select value={eventFormData.target} onChange={(e) => setEventFormData({ ...eventFormData, target: e.target.value as TvTarget })} className="w-full px-4 py-3 border border-line rounded-lg bg-surface text-ink focus:ring-2 focus:ring-brand/25 focus:border-transparent transition-all">
                     <option value="all">All TVs</option>
                     {devices.filter(d => d.is_active).map(d => (
                       <option key={d.id} value={d.name}>{d.name}{d.label ? ` — ${d.label}` : ''}</option>
@@ -1264,37 +1305,66 @@ export default function TVDisplayPage({ onMenuChange }: { onMenuChange?: (id: st
               </div>
               <div className="grid grid-cols-2 gap-4">
                 <div>
-                  <label className="block text-sm font-medium text-gray-700 dark:text-[#d3d3d3] mb-2">Event Image</label>
+                  <label className="block text-sm font-medium text-ink mb-2">Event Image or Video</label>
                   <input
                     type="file"
-                    accept="image/*"
+                    accept="image/jpeg,image/png,image/webp,image/gif,video/mp4,video/webm"
                     onChange={(e) => { const f = e.target.files?.[0]; if (f) uploadImage(f, 'image_url'); }}
-                    className="w-full text-sm text-gray-700 dark:text-white file:mr-3 file:py-2 file:px-4 file:rounded-lg file:border-0 file:text-sm file:font-medium file:bg-indigo-100 dark:file:bg-red-600 file:text-white hover:file:opacity-80 cursor-pointer"
+                    className="w-full text-sm text-ink file:mr-3 file:py-2 file:px-4 file:rounded-lg file:border-0 file:text-sm file:font-medium file:bg-indigo-100 file:text-white hover:file:opacity-80 cursor-pointer"
                   />
-                  {uploading['image_url'] && <p className="text-xs mt-1 text-gray-400 dark:text-[#b1a7a6]">Uploading...</p>}
+                  <div className="mt-2 flex items-center gap-2 text-xs text-ink-muted">
+                    <span>Resize image to</span>
+                    <input aria-label="Event image width in pixels" type="number" min="64" max="4096" placeholder="1920" value={imageSizes.image_url.width} onChange={(e) => setImageSizes(prev => ({ ...prev, image_url: { ...prev.image_url, width: e.target.value } }))} className="w-20 rounded-lg border border-line bg-surface px-2 py-1 text-ink" />
+                    <span>×</span>
+                    <input aria-label="Event image height in pixels" type="number" min="64" max="4096" placeholder="1080" value={imageSizes.image_url.height} onChange={(e) => setImageSizes(prev => ({ ...prev, image_url: { ...prev.image_url, height: e.target.value } }))} className="w-20 rounded-lg border border-line bg-surface px-2 py-1 text-ink" />
+                    <span>px (optional)</span>
+                  </div>
+                  <div className="mt-3 grid grid-cols-2 gap-3">
+                    <label className="text-xs text-ink-muted">TV media fit
+                      <select value={eventFormData.media_fit} onChange={e => setEventFormData(prev => ({ ...prev, media_fit: e.target.value as 'contain' | 'cover' | 'fill' }))} className="mt-1 w-full rounded-lg border border-line bg-surface p-2 text-ink">
+                        <option value="contain">Show whole media</option>
+                        <option value="cover">Fill frame (crop edges)</option>
+                        <option value="fill">Stretch to frame</option>
+                      </select>
+                    </label>
+                    <label className="text-xs text-ink-muted">TV media size: {eventFormData.media_scale}%
+                      <input aria-label="TV media size" type="range" min="50" max="100" value={eventFormData.media_scale} onChange={e => setEventFormData(prev => ({ ...prev, media_scale: Number(e.target.value) }))} className="mt-3 w-full" />
+                    </label>
+                  </div>
+                  <p className="mt-1 text-xs text-ink-subtle">Applies to images and videos on every TV showing this event. Save to apply; re-upload is not needed.</p>
+                  {uploading['image_url'] && <p className="text-xs mt-1 text-ink-subtle">Uploading...</p>}
                   {eventFormData.image_url && !uploading['image_url'] && (
-                    <img src={eventFormData.image_url} alt="Preview" className="mt-2 h-20 w-auto rounded-lg object-cover border border-gray-200 dark:border-[#3d4951]" />
+                    /\.(mp4|webm)(?:[?#]|$)/i.test(eventFormData.image_url)
+                      ? <video src={eventFormData.image_url} controls className="mt-2 h-20 w-auto rounded-lg border border-line" />
+                      : <img src={eventFormData.image_url} alt="Preview" className="mt-2 h-20 w-auto rounded-lg object-cover border border-line" />
                   )}
                 </div>
                 <div>
-                  <label className="block text-sm font-medium text-gray-700 dark:text-[#d3d3d3] mb-2">Speaker Image</label>
+                  <label className="block text-sm font-medium text-ink mb-2">Speaker Image</label>
                   <input
                     type="file"
-                    accept="image/*"
+                    accept="image/jpeg,image/png,image/webp,image/gif"
                     onChange={(e) => { const f = e.target.files?.[0]; if (f) uploadImage(f, 'speaker_image_url'); }}
-                    className="w-full text-sm text-gray-700 dark:text-white file:mr-3 file:py-2 file:px-4 file:rounded-lg file:border-0 file:text-sm file:font-medium file:bg-indigo-100 dark:file:bg-red-600 file:text-white hover:file:opacity-80 cursor-pointer"
+                    className="w-full text-sm text-ink file:mr-3 file:py-2 file:px-4 file:rounded-lg file:border-0 file:text-sm file:font-medium file:bg-indigo-100 file:text-white hover:file:opacity-80 cursor-pointer"
                   />
-                  {uploading['speaker_image_url'] && <p className="text-xs mt-1 text-gray-400 dark:text-[#b1a7a6]">Uploading...</p>}
+                  <div className="mt-2 flex items-center gap-2 text-xs text-ink-muted">
+                    <span>Resize to</span>
+                    <input aria-label="Speaker image width in pixels" type="number" min="64" max="4096" placeholder="512" value={imageSizes.speaker_image_url.width} onChange={(e) => setImageSizes(prev => ({ ...prev, speaker_image_url: { ...prev.speaker_image_url, width: e.target.value } }))} className="w-20 rounded-lg border border-line bg-surface px-2 py-1 text-ink" />
+                    <span>×</span>
+                    <input aria-label="Speaker image height in pixels" type="number" min="64" max="4096" placeholder="512" value={imageSizes.speaker_image_url.height} onChange={(e) => setImageSizes(prev => ({ ...prev, speaker_image_url: { ...prev.speaker_image_url, height: e.target.value } }))} className="w-20 rounded-lg border border-line bg-surface px-2 py-1 text-ink" />
+                    <span>px (optional)</span>
+                  </div>
+                  {uploading['speaker_image_url'] && <p className="text-xs mt-1 text-ink-subtle">Uploading...</p>}
                   {eventFormData.speaker_image_url && !uploading['speaker_image_url'] && (
                     <img src={eventFormData.speaker_image_url} alt="Preview" className="mt-2 h-16 w-16 rounded-full object-cover border-2 border-slate-400" />
                   )}
                 </div>
               </div>
-              <div className="flex gap-3 pt-4 border-t border-gray-200 dark:border-[#3d4951]">
-                <button type="button" onClick={resetEventForm} className="flex-1 px-4 py-3 border border-gray-200 dark:border-[#3d4951] rounded-lg text-gray-700 dark:text-[#d3d3d3] hover:bg-gray-50 dark:hover:bg-[#0b090a] font-medium transition-colors">
+              <div className="flex gap-3 pt-4 border-t border-line">
+                <button type="button" onClick={resetEventForm} className="flex-1 px-4 py-3 border border-line rounded-lg text-ink hover:bg-surface-muted font-medium transition-colors">
                   Cancel
                 </button>
-                <button type="submit" disabled={saving} className="flex-1 px-4 py-3 bg-slate-800 hover:bg-slate-700 text-white rounded-lg font-medium transition-colors disabled:opacity-50">
+                <button type="submit" disabled={saving} className="flex-1 px-4 py-3 bg-brand hover:bg-brand-hover text-white rounded-lg font-medium transition-colors disabled:opacity-50">
                   {saving ? 'Saving...' : editingEventId ? 'Update' : 'Create'}
                 </button>
               </div>
@@ -1307,13 +1377,13 @@ export default function TVDisplayPage({ onMenuChange }: { onMenuChange?: (id: st
       {/* ══════ TAB: Announcements ══════ */}
       {activeTab === 'announcements' && (
         <div className="space-y-4">
-          <div className="flex flex-col gap-4 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:flex-row sm:items-center sm:justify-between dark:border-[#3d4951] dark:bg-[#111418]">
+          <div className="flex flex-col gap-4 rounded-2xl border border-line bg-surface p-4 shadow-sm sm:flex-row sm:items-center sm:justify-between">
             <div>
               <div className="flex items-center gap-2">
-                <Bell className="h-4 w-4 text-[#0b7f72]" />
-                <h2 className="font-bold text-slate-900 dark:text-white">Announcement library</h2>
+                <Bell className="h-4 w-4 text-brand" />
+                <h2 className="font-bold text-ink">Announcement library</h2>
               </div>
-              <p className="mt-1 text-xs leading-5 text-slate-500 dark:text-[#b1a7a6]">
+              <p className="mt-1 text-xs leading-5 text-ink-muted">
                 {activeAnnouncements} active of {announcements.length} announcements across all screens.
               </p>
             </div>
@@ -1321,7 +1391,7 @@ export default function TVDisplayPage({ onMenuChange }: { onMenuChange?: (id: st
               whileHover={{ y: -1 }}
               whileTap={{ y: 0 }}
               onClick={() => setShowForm(true)}
-              className="inline-flex min-h-10 items-center justify-center gap-2 rounded-xl bg-[#0f2947] px-4 text-sm font-bold text-white shadow-sm transition-colors hover:bg-[#163a61] focus:outline-none focus:ring-4 focus:ring-[#0f2947]/15"
+              className="inline-flex min-h-10 items-center justify-center gap-2 rounded-xl bg-brand px-4 text-sm font-bold text-white shadow-sm transition-colors hover:bg-brand-hover focus:outline-none focus:ring-4 focus:ring-brand/25"
             >
               <Plus className="w-4 h-4" />
               New Announcement
@@ -1329,14 +1399,14 @@ export default function TVDisplayPage({ onMenuChange }: { onMenuChange?: (id: st
           </div>
 
           {filteredAnnouncements.length === 0 ? (
-            <SpotlightCard className="rounded-2xl border border-gray-200 dark:border-[#3d4951] bg-white dark:bg-transparent p-12 text-center" spotlightColor="rgba(217, 162, 153, 0.2)">
-              <div className="w-16 h-16 bg-gray-50 dark:bg-[#0b090a] rounded-full flex items-center justify-center mx-auto mb-4">
-                <Bell className="w-8 h-8 text-gray-400 dark:text-[#b1a7a6]/70" />
+            <SpotlightCard className="rounded-2xl border border-line bg-surface p-12 text-center" spotlightColor="rgba(217, 162, 153, 0.2)">
+              <div className="w-16 h-16 bg-surface-muted rounded-full flex items-center justify-center mx-auto mb-4">
+                <Bell className="w-8 h-8 text-ink-subtle" />
               </div>
-              <h3 className="text-lg font-medium text-gray-700 dark:text-white mb-2">
+              <h3 className="text-lg font-medium text-ink mb-2">
                 {announcements.length === 0 ? 'No announcements yet' : 'No matching announcements'}
               </h3>
-              <p className="text-gray-400 dark:text-[#b1a7a6]">
+              <p className="text-ink-subtle">
                 {announcements.length === 0
                   ? 'Create your first announcement to display on department TVs.'
                   : 'Try a different search or visibility filter.'}
@@ -1348,80 +1418,80 @@ export default function TVDisplayPage({ onMenuChange }: { onMenuChange?: (id: st
                 key={announcement.id}
                 initial={{ opacity: 0, y: 10 }}
                 animate={{ opacity: 1, y: 0 }}
-                className={`bg-white dark:bg-[#161a1d] rounded-xl border border-gray-200 dark:border-[#3d4951] overflow-hidden transition-all hover:border-indigo-400 dark:hover:border-red-400/30 ${
+                className={`bg-surface  rounded-xl border border-line  overflow-hidden transition-all hover:border-brand  ${
                   !announcement.is_active && 'opacity-60'
                 }`}
               >
                 <div className="flex flex-col sm:flex-row">
                   {/* Left Priority Strip */}
                   <div className={`w-1.5 flex-shrink-0 ${
-                    announcement.is_active 
-                      ? announcement.priority === 'high' 
-                        ? 'bg-red-500' 
+                    announcement.is_active
+                      ? announcement.priority === 'high'
+                        ? 'bg-danger'
                         : announcement.priority === 'medium'
                         ? 'bg-amber-500'
-                        : 'bg-emerald-500'
+                        : 'bg-success'
                       : 'bg-white/20'
                   }`} />
-                  
+
                   {/* Priority Info Section */}
-                  <div className={`flex w-full flex-shrink-0 items-center justify-start gap-2 border-b border-gray-200 px-4 py-3 sm:w-24 sm:flex-col sm:justify-center sm:border-b-0 sm:border-r sm:px-2 sm:py-5 dark:border-[#3d4951] ${
-                    announcement.is_active 
-                      ? announcement.priority === 'high' 
-                        ? 'bg-red-500/10' 
+                  <div className={`flex w-full flex-shrink-0 items-center justify-start gap-2 border-b border-line px-4 py-3 sm:w-24 sm:flex-col sm:justify-center sm:border-b-0 sm:border-r sm:px-2 sm:py-5  ${
+                    announcement.is_active
+                      ? announcement.priority === 'high'
+                        ? 'bg-red-500/10'
                         : announcement.priority === 'medium'
                         ? 'bg-amber-500/10'
                         : 'bg-emerald-500/10'
-                      : 'bg-gray-50 dark:bg-[#0b090a]'
+                      : 'bg-surface-muted '
                   }`}>
                     <div className={`p-2.5 rounded-lg ${
-                      announcement.is_active 
-                        ? announcement.priority === 'high' 
-                          ? 'bg-red-500/20' 
+                      announcement.is_active
+                        ? announcement.priority === 'high'
+                          ? 'bg-red-500/20'
                           : announcement.priority === 'medium'
                           ? 'bg-amber-500/20'
                           : 'bg-emerald-500/20'
-                        : 'bg-gray-50 dark:bg-[#3d4951]/30'
+                        : 'bg-surface-muted '
                     }`}>
                       {announcement.priority === 'high' && (
-                        <svg className="w-5 h-5 text-red-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <svg className="w-5 h-5 text-danger" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
                         </svg>
                       )}
                       {announcement.priority === 'medium' && (
-                        <svg className="w-5 h-5 text-amber-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <svg className="w-5 h-5 text-warning" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
                         </svg>
                       )}
                       {announcement.priority === 'low' && (
-                        <svg className="w-5 h-5 text-emerald-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <svg className="w-5 h-5 text-success" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
                         </svg>
                       )}
                     </div>
-                    <span className={`text-xs font-bold uppercase tracking-wide ${
-                      announcement.is_active 
-                        ? announcement.priority === 'high' 
-                          ? 'text-red-400' 
+                    <span className={`text-xs font-bold ${
+                      announcement.is_active
+                        ? announcement.priority === 'high'
+                          ? 'text-danger'
                           : announcement.priority === 'medium'
-                          ? 'text-amber-400'
-                          : 'text-emerald-400'
-                        : 'text-gray-400 dark:text-[#b1a7a6]/70'
+                          ? 'text-warning'
+                          : 'text-success'
+                        : 'text-ink-subtle '
                     }`}>
                       {announcement.priority}
                     </span>
                   </div>
-                  
+
                   {/* Main Content Area */}
                   <div className="flex-1 p-5">
                     <div className="mb-3 flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between sm:gap-4">
                       <div className="flex-1 min-w-0">
                         <div className="flex items-center gap-2 mb-2">
-                          <h3 className="text-lg font-semibold text-gray-700 dark:text-white">
+                          <h3 className="text-lg font-semibold text-ink">
                             {announcement.title}
                           </h3>
                           {!announcement.is_active && (
-                            <span className="px-2 py-0.5 rounded text-xs font-medium bg-gray-50 dark:bg-[#3d4951]/30 text-gray-400 dark:text-[#b1a7a6]">
+                            <span className="px-2 py-0.5 rounded text-xs font-medium bg-surface-muted text-ink-subtle">
                               INACTIVE
                             </span>
                           )}
@@ -1431,26 +1501,26 @@ export default function TVDisplayPage({ onMenuChange }: { onMenuChange?: (id: st
                             {formatType(announcement.type)}
                           </span>
                           {announcement.course_code && (
-                            <span className="px-2.5 py-1 rounded-lg text-xs font-medium bg-red-600/20 text-[#e5383b] border border-red-400/30">
+                            <span className="px-2.5 py-1 rounded-lg text-xs font-medium bg-danger-soft text-danger border border-danger/25">
                               {announcement.course_code}
                             </span>
                           )}
                           {announcement.target && announcement.target !== 'all' && (
-                            <span className="rounded-lg border border-cyan-200 bg-cyan-50 px-2.5 py-1 text-xs font-bold text-cyan-700 dark:border-cyan-500/30 dark:bg-cyan-500/15 dark:text-cyan-300">
+                            <span className="rounded-lg border border-cyan-200 bg-cyan-50 px-2.5 py-1 text-xs font-bold text-cyan-700">
                               📺 {announcement.target}
                             </span>
                           )}
                         </div>
                       </div>
-                      
+
                       {/* Action Buttons */}
                       <div className="flex items-center gap-1 self-end sm:self-start">
                         <button
                           onClick={() => handleToggleActive(announcement.id, announcement.is_active)}
                           className={`p-2 rounded-lg transition-colors ${
-                            announcement.is_active 
-                              ? 'text-emerald-400 hover:bg-emerald-500/10' 
-                              : 'text-slate-400 hover:bg-slate-100 dark:text-white/40 dark:hover:bg-white/5'
+                            announcement.is_active
+                              ? 'text-success hover:bg-success-soft'
+                              : 'text-ink-subtle hover:bg-surface-sunken  '
                           }`}
                           title={announcement.is_active ? 'Deactivate' : 'Activate'}
                         >
@@ -1467,7 +1537,7 @@ export default function TVDisplayPage({ onMenuChange }: { onMenuChange?: (id: st
                         </button>
                         <button
                           onClick={() => handleEdit(announcement)}
-                          className="rounded-lg p-2 text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700 dark:text-[#d3d3d3] dark:hover:bg-[#d3d3d3]/10"
+                          className="rounded-lg p-2 text-ink-subtle transition-colors hover:bg-surface-sunken hover:text-ink"
                           title="Edit"
                         >
                           <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -1476,7 +1546,7 @@ export default function TVDisplayPage({ onMenuChange }: { onMenuChange?: (id: st
                         </button>
                         <button
                           onClick={() => handleDelete(announcement.id)}
-                          className="p-2 rounded-lg text-red-400 hover:bg-red-500/10 transition-colors"
+                          className="p-2 rounded-lg text-danger hover:bg-danger-soft transition-colors"
                           title="Delete"
                         >
                           <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -1485,12 +1555,12 @@ export default function TVDisplayPage({ onMenuChange }: { onMenuChange?: (id: st
                         </button>
                       </div>
                     </div>
-                    
-                    <p className="text-gray-400 dark:text-[#b1a7a6] text-sm mb-4 line-clamp-2">
+
+                    <p className="text-ink-subtle text-sm mb-4 line-clamp-2">
                       {announcement.content}
                     </p>
-                    
-                    <div className="flex items-center gap-6 text-xs text-gray-400 dark:text-[#b1a7a6]/70">
+
+                    <div className="flex items-center gap-6 text-xs text-ink-subtle">
                       <span className="flex items-center gap-1.5">
                         <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z" />
@@ -1498,7 +1568,7 @@ export default function TVDisplayPage({ onMenuChange }: { onMenuChange?: (id: st
                         Created: {new Date(announcement.created_at).toLocaleDateString()}
                       </span>
                       {announcement.scheduled_date && (
-                        <span className="flex items-center gap-1.5 text-indigo-500 dark:text-[#d3d3d3] font-medium">
+                        <span className="flex items-center gap-1.5 text-brand font-medium">
                           <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
                           </svg>
@@ -1506,7 +1576,7 @@ export default function TVDisplayPage({ onMenuChange }: { onMenuChange?: (id: st
                         </span>
                       )}
                       {announcement.created_by && (
-                        <span className="text-gray-400 dark:text-[#b1a7a6]/50">by {announcement.created_by}</span>
+                        <span className="text-ink-subtle">by {announcement.created_by}</span>
                       )}
                     </div>
                   </div>
@@ -1520,13 +1590,13 @@ export default function TVDisplayPage({ onMenuChange }: { onMenuChange?: (id: st
       {/* ══════ TAB: Ticker Items ══════ */}
       {activeTab === 'ticker' && (
         <div className="space-y-4">
-          <div className="flex flex-col gap-4 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:flex-row sm:items-center sm:justify-between dark:border-[#3d4951] dark:bg-[#111418]">
+          <div className="flex flex-col gap-4 rounded-2xl border border-line bg-surface p-4 shadow-sm sm:flex-row sm:items-center sm:justify-between">
             <div>
               <div className="flex items-center gap-2">
-                <Zap className="h-4 w-4 text-[#d7a928]" />
-                <h2 className="font-bold text-slate-900 dark:text-white">Ticker queue</h2>
+                <Zap className="h-4 w-4 text-sidebar-indicator" />
+                <h2 className="font-bold text-ink">Ticker queue</h2>
               </div>
-              <p className="mt-1 text-xs leading-5 text-slate-500 dark:text-[#b1a7a6]">
+              <p className="mt-1 text-xs leading-5 text-ink-muted">
                 {activeTicker} active of {tickerItems.length} messages, displayed in sort order.
               </p>
             </div>
@@ -1534,7 +1604,7 @@ export default function TVDisplayPage({ onMenuChange }: { onMenuChange?: (id: st
               whileHover={{ y: -1 }}
               whileTap={{ y: 0 }}
               onClick={() => setShowTickerForm(true)}
-              className="inline-flex min-h-10 items-center justify-center gap-2 rounded-xl bg-[#0f2947] px-4 text-sm font-bold text-white shadow-sm transition-colors hover:bg-[#163a61] focus:outline-none focus:ring-4 focus:ring-[#0f2947]/15"
+              className="inline-flex min-h-10 items-center justify-center gap-2 rounded-xl bg-brand px-4 text-sm font-bold text-white shadow-sm transition-colors hover:bg-brand-hover focus:outline-none focus:ring-4 focus:ring-brand/25"
             >
               <Zap className="w-4 h-4" />
               New Ticker Item
@@ -1542,12 +1612,12 @@ export default function TVDisplayPage({ onMenuChange }: { onMenuChange?: (id: st
           </div>
 
           {filteredTickerItems.length === 0 ? (
-            <SpotlightCard className="rounded-2xl border border-gray-200 dark:border-[#3d4951] bg-white dark:bg-transparent p-12 text-center" spotlightColor="rgba(217, 162, 153, 0.2)">
-              <Zap className="w-12 h-12 text-gray-400 dark:text-[#b1a7a6]/70 mx-auto mb-4" />
-              <h3 className="text-lg font-medium text-gray-700 dark:text-white mb-2">
+            <SpotlightCard className="rounded-2xl border border-line bg-surface p-12 text-center" spotlightColor="rgba(217, 162, 153, 0.2)">
+              <Zap className="w-12 h-12 text-ink-subtle mx-auto mb-4" />
+              <h3 className="text-lg font-medium text-ink mb-2">
                 {tickerItems.length === 0 ? 'No ticker items yet' : 'No matching ticker items'}
               </h3>
-              <p className="text-gray-400 dark:text-[#b1a7a6]">
+              <p className="text-ink-subtle">
                 {tickerItems.length === 0
                   ? 'Add ticker items that scroll at the bottom of the TV display.'
                   : 'Try a different search or visibility filter.'}
@@ -1559,42 +1629,42 @@ export default function TVDisplayPage({ onMenuChange }: { onMenuChange?: (id: st
                 key={item.id}
                 initial={{ opacity: 0, y: 10 }}
                 animate={{ opacity: 1, y: 0 }}
-                className={`bg-white dark:bg-[#161a1d] rounded-xl border border-gray-200 dark:border-[#3d4951] p-5 transition-all hover:border-indigo-400 dark:hover:border-red-400/30 ${
+                className={`bg-surface  rounded-xl border border-line  p-5 transition-all hover:border-brand  ${
                   !item.is_active && 'opacity-60'
                 }`}
               >
                 <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
                   <div className="flex-1 min-w-0">
                     <div className="flex items-center gap-2 mb-2">
-                      <span className="rounded-lg border border-blue-200 bg-blue-50 px-2.5 py-1 text-xs font-bold text-blue-700 dark:border-blue-500/30 dark:bg-blue-500/15 dark:text-blue-300">
+                      <span className="rounded-lg border border-blue-200 bg-blue-50 px-2.5 py-1 text-xs font-bold text-info">
                         {item.label}
                       </span>
                       <span className={`px-2.5 py-1 rounded-lg text-xs font-medium ${getTypeBadge(item.type)}`}>
                         {formatType(item.type)}
                       </span>
                       {item.course_code && (
-                        <span className="px-2 py-0.5 rounded text-xs font-medium bg-red-600/20 text-[#e5383b] border border-red-400/30">
+                        <span className="px-2 py-0.5 rounded text-xs font-medium bg-danger-soft text-danger border border-danger/25">
                           {item.course_code}
                         </span>
                       )}
                       {item.target && item.target !== 'all' && (
-                        <span className="rounded border border-cyan-200 bg-cyan-50 px-2 py-0.5 text-xs font-bold text-cyan-700 dark:border-cyan-500/30 dark:bg-cyan-500/15 dark:text-cyan-300">
+                        <span className="rounded border border-cyan-200 bg-cyan-50 px-2 py-0.5 text-xs font-bold text-cyan-700">
                           📺 {item.target}
                         </span>
                       )}
                       {!item.is_active && (
-                        <span className="px-2 py-0.5 rounded text-xs font-medium bg-gray-50 dark:bg-[#3d4951]/30 text-gray-400 dark:text-[#b1a7a6]">
+                        <span className="px-2 py-0.5 rounded text-xs font-medium bg-surface-muted text-ink-subtle">
                           INACTIVE
                         </span>
                       )}
                     </div>
-                    <p className="text-gray-700 dark:text-white font-medium">{item.text}</p>
-                    <p className="text-xs text-gray-400 dark:text-[#b1a7a6]/50 mt-2">Sort order: {item.sort_order}</p>
+                    <p className="text-ink font-medium">{item.text}</p>
+                    <p className="text-xs text-ink-subtle mt-2">Sort order: {item.sort_order}</p>
                   </div>
                   <div className="flex items-center gap-1 self-end sm:self-start">
                     <button
                       onClick={() => handleToggleTicker(item.id, item.is_active)}
-                      className={`p-2 rounded-lg transition-colors ${item.is_active ? 'text-emerald-500 hover:bg-emerald-500/10' : 'text-slate-400 hover:bg-slate-100 dark:text-white/40 dark:hover:bg-white/5'}`}
+                      className={`p-2 rounded-lg transition-colors ${item.is_active ? 'text-success hover:bg-success-soft' : 'text-ink-subtle hover:bg-surface-sunken  '}`}
                       title={item.is_active ? 'Deactivate' : 'Activate'}
                     >
                       <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -1605,12 +1675,12 @@ export default function TVDisplayPage({ onMenuChange }: { onMenuChange?: (id: st
                         )}
                       </svg>
                     </button>
-                    <button onClick={() => handleEditTicker(item)} className="rounded-lg p-2 text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700 dark:text-[#d3d3d3] dark:hover:bg-[#d3d3d3]/10" title="Edit">
+                    <button onClick={() => handleEditTicker(item)} className="rounded-lg p-2 text-ink-subtle transition-colors hover:bg-surface-sunken hover:text-ink" title="Edit">
                       <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                         <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
                       </svg>
                     </button>
-                    <button onClick={() => handleDeleteTicker(item.id)} className="p-2 rounded-lg text-red-400 hover:bg-red-500/10 transition-colors" title="Delete">
+                    <button onClick={() => handleDeleteTicker(item.id)} className="p-2 rounded-lg text-danger hover:bg-danger-soft transition-colors" title="Delete">
                       <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                         <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
                       </svg>
@@ -1626,13 +1696,13 @@ export default function TVDisplayPage({ onMenuChange }: { onMenuChange?: (id: st
       {/* ══════ TAB: Events ══════ */}
       {activeTab === 'events' && (
         <div className="space-y-4">
-          <div className="flex flex-col gap-4 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:flex-row sm:items-center sm:justify-between dark:border-[#3d4951] dark:bg-[#111418]">
+          <div className="flex flex-col gap-4 rounded-2xl border border-line bg-surface p-4 shadow-sm sm:flex-row sm:items-center sm:justify-between">
             <div>
               <div className="flex items-center gap-2">
-                <Calendar className="h-4 w-4 text-[#0b7f72]" />
-                <h2 className="font-bold text-slate-900 dark:text-white">Events carousel</h2>
+                <Calendar className="h-4 w-4 text-brand" />
+                <h2 className="font-bold text-ink">Events carousel</h2>
               </div>
-              <p className="mt-1 text-xs leading-5 text-slate-500 dark:text-[#b1a7a6]">
+              <p className="mt-1 text-xs leading-5 text-ink-muted">
                 {activeEvents} active of {eventItems.length} event slides available to the displays.
               </p>
             </div>
@@ -1640,7 +1710,7 @@ export default function TVDisplayPage({ onMenuChange }: { onMenuChange?: (id: st
               whileHover={{ y: -1 }}
               whileTap={{ y: 0 }}
               onClick={() => setShowEventForm(true)}
-              className="inline-flex min-h-10 items-center justify-center gap-2 rounded-xl bg-[#0f2947] px-4 text-sm font-bold text-white shadow-sm transition-colors hover:bg-[#163a61] focus:outline-none focus:ring-4 focus:ring-[#0f2947]/15"
+              className="inline-flex min-h-10 items-center justify-center gap-2 rounded-xl bg-brand px-4 text-sm font-bold text-white shadow-sm transition-colors hover:bg-brand-hover focus:outline-none focus:ring-4 focus:ring-brand/25"
             >
               <Calendar className="w-4 h-4" />
               New Event
@@ -1648,12 +1718,12 @@ export default function TVDisplayPage({ onMenuChange }: { onMenuChange?: (id: st
           </div>
 
           {filteredEvents.length === 0 ? (
-            <SpotlightCard className="rounded-2xl border border-gray-200 dark:border-[#3d4951] bg-white dark:bg-transparent p-12 text-center" spotlightColor="rgba(217, 162, 153, 0.2)">
-              <Calendar className="w-12 h-12 text-gray-400 dark:text-[#b1a7a6]/70 mx-auto mb-4" />
-              <h3 className="text-lg font-medium text-gray-700 dark:text-white mb-2">
+            <SpotlightCard className="rounded-2xl border border-line bg-surface p-12 text-center" spotlightColor="rgba(217, 162, 153, 0.2)">
+              <Calendar className="w-12 h-12 text-ink-subtle mx-auto mb-4" />
+              <h3 className="text-lg font-medium text-ink mb-2">
                 {eventItems.length === 0 ? 'No events yet' : 'No matching events'}
               </h3>
-              <p className="text-gray-400 dark:text-[#b1a7a6]">
+              <p className="text-ink-subtle">
                 {eventItems.length === 0
                   ? 'Create events to show on the TV display info board.'
                   : 'Try a different search or visibility filter.'}
@@ -1665,32 +1735,32 @@ export default function TVDisplayPage({ onMenuChange }: { onMenuChange?: (id: st
                 key={ev.id}
                 initial={{ opacity: 0, y: 10 }}
                 animate={{ opacity: 1, y: 0 }}
-                className={`bg-white dark:bg-[#161a1d] rounded-xl border border-gray-200 dark:border-[#3d4951] p-5 transition-all hover:border-indigo-400 dark:hover:border-red-400/30 ${
+                className={`bg-surface  rounded-xl border border-line  p-5 transition-all hover:border-brand  ${
                   !ev.is_active && 'opacity-60'
                 }`}
               >
                 <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
                   <div className="flex-1 min-w-0">
                     <div className="flex items-center gap-2 mb-2">
-                      <h3 className="text-lg font-semibold text-gray-700 dark:text-white">{ev.title}</h3>
+                      <h3 className="text-lg font-semibold text-ink">{ev.title}</h3>
                       {ev.badge_text && (
                         <span className="px-2.5 py-1 rounded-lg text-xs font-bold bg-teal-500/20 text-teal-400 border border-teal-500/30">
                           {ev.badge_text}
                         </span>
                       )}
                       {ev.target && ev.target !== 'all' && (
-                        <span className="rounded-lg border border-cyan-200 bg-cyan-50 px-2.5 py-1 text-xs font-bold text-cyan-700 dark:border-cyan-500/30 dark:bg-cyan-500/15 dark:text-cyan-300">
+                        <span className="rounded-lg border border-cyan-200 bg-cyan-50 px-2.5 py-1 text-xs font-bold text-cyan-700">
                           📺 {ev.target}
                         </span>
                       )}
                       {!ev.is_active && (
-                        <span className="px-2 py-0.5 rounded text-xs font-medium bg-gray-50 dark:bg-[#3d4951]/30 text-gray-400 dark:text-[#b1a7a6]">INACTIVE</span>
+                        <span className="px-2 py-0.5 rounded text-xs font-medium bg-surface-muted text-ink-subtle">INACTIVE</span>
                       )}
                     </div>
-                    {ev.subtitle && <p className="text-sm text-gray-400 dark:text-[#b1a7a6] mb-1">{ev.subtitle}</p>}
-                    {ev.description && <p className="text-sm text-gray-400 dark:text-[#b1a7a6] line-clamp-2 mb-2">{ev.description}</p>}
-                    <div className="flex items-center flex-wrap gap-3 text-xs text-gray-400 dark:text-[#b1a7a6]/70">
-                      {ev.speaker_name && <span>Speaker: <strong className="text-gray-700 dark:text-[#d3d3d3]">{ev.speaker_name}</strong></span>}
+                    {ev.subtitle && <p className="text-sm text-ink-subtle mb-1">{ev.subtitle}</p>}
+                    {ev.description && <p className="text-sm text-ink-subtle line-clamp-2 mb-2">{ev.description}</p>}
+                    <div className="flex items-center flex-wrap gap-3 text-xs text-ink-subtle">
+                      {ev.speaker_name && <span>Speaker: <strong className="text-ink">{ev.speaker_name}</strong></span>}
                       {ev.event_date && <span>Date: {new Date(ev.event_date + 'T00:00:00').toLocaleDateString()}</span>}
                       {ev.event_time && <span>Time: {ev.event_time}</span>}
                       {ev.location && <span>Location: {ev.location}</span>}
@@ -1700,7 +1770,7 @@ export default function TVDisplayPage({ onMenuChange }: { onMenuChange?: (id: st
                   <div className="flex items-center gap-1 self-end sm:self-start">
                     <button
                       onClick={() => handleToggleEvent(ev.id, ev.is_active)}
-                      className={`p-2 rounded-lg transition-colors ${ev.is_active ? 'text-emerald-500 hover:bg-emerald-500/10' : 'text-slate-400 hover:bg-slate-100 dark:text-white/40 dark:hover:bg-white/5'}`}
+                      className={`p-2 rounded-lg transition-colors ${ev.is_active ? 'text-success hover:bg-success-soft' : 'text-ink-subtle hover:bg-surface-sunken  '}`}
                       title={ev.is_active ? 'Deactivate' : 'Activate'}
                     >
                       <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -1711,12 +1781,12 @@ export default function TVDisplayPage({ onMenuChange }: { onMenuChange?: (id: st
                         )}
                       </svg>
                     </button>
-                    <button onClick={() => handleEditEvent(ev)} className="rounded-lg p-2 text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700 dark:text-[#d3d3d3] dark:hover:bg-[#d3d3d3]/10" title="Edit">
+                    <button onClick={() => handleEditEvent(ev)} className="rounded-lg p-2 text-ink-subtle transition-colors hover:bg-surface-sunken hover:text-ink" title="Edit">
                       <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                         <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
                       </svg>
                     </button>
-                    <button onClick={() => handleDeleteEvent(ev.id)} className="p-2 rounded-lg text-red-400 hover:bg-red-500/10 transition-colors" title="Delete">
+                    <button onClick={() => handleDeleteEvent(ev.id)} className="p-2 rounded-lg text-danger hover:bg-danger-soft transition-colors" title="Delete">
                       <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                         <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
                       </svg>
@@ -1751,14 +1821,15 @@ function SettingsTab({ settings, onSave }: { settings: Record<string, string>; o
   const [editMap, setEditMap] = useState<Record<string, string>>({});
   const [savingKey, setSavingKey] = useState<string | null>(null);
 
+  // Keep unsaved typing in other fields when one setting is saved and the list reloads.
   useEffect(() => {
-    setEditMap({ ...settings });
+    setEditMap((current) => ({ ...settings, ...current }));
   }, [settings]);
 
   const handleSave = async (key: string) => {
     setSavingKey(key);
     try {
-      await onSave(key, editMap[key] ?? '');
+      await onSave(key, (editMap[key] ?? '').trim());
     } catch {
       // The parent displays the save error.
     } finally {
@@ -1766,80 +1837,49 @@ function SettingsTab({ settings, onSave }: { settings: Record<string, string>; o
     }
   };
 
-  const settingGroups = [
-    {
-      title: 'Display Settings',
-      icon: Monitor,
-      keys: ['scroll_speed', 'rotation_interval_sec', 'theme'],
-    },
-    {
-      title: 'Content Labels',
-      icon: BarChart3,
-      keys: ['semester_label', 'department_short', 'headline_prefix'],
-    },
-    {
-      title: 'TV Room & Events',
-      icon: Calendar,
-      keys: ['tv_room_number', 'tv_class_label', 'event_rotation_sec'],
-    },
-    {
-      title: 'Features',
-      icon: Settings,
-      keys: ['show_routine', 'show_stats', 'show_ticker'],
-    },
+  // Only settings that the TV screens actually read (see shared/tv-display and tv-player-app).
+  const fields: Array<{ key: string; label: string; hint: string; type?: string }> = [
+    { key: 'department_name', label: 'Department name', hint: 'Shown in the TV header, e.g. Department of Computer Science & Engineering.' },
+    { key: 'department_short', label: 'Short name', hint: 'Used where space is tight, e.g. CSE.' },
+    { key: 'headline_prefix', label: 'Headlines label', hint: 'Label in front of the scrolling announcements bar.' },
+    { key: 'event_rotation_sec', label: 'Event slide time (seconds)', hint: 'How long each event stays on screen, 3 to 120.', type: 'number' },
   ];
 
-  const labelMap: Record<string, string> = {
-    scroll_speed: 'Marquee Scroll Speed',
-    rotation_interval_sec: 'Tab Auto-Rotation (seconds)',
-    theme: 'Theme',
-    semester_label: 'Semester Label',
-    department_short: 'Department Short Name',
-    headline_prefix: 'Headlines Prefix',
-    show_routine: 'Show Routine Tab',
-    show_stats: 'Show Stats Tab',
-    show_ticker: 'Show Ticker Bar',
-    tv_room_number: 'TV Room Number (e.g., ROOM 301)',
-    tv_class_label: 'Class Label (e.g., CLASS 4B)',
-    event_rotation_sec: 'Event Carousel Rotation (seconds)',
-  };
-
   return (
-    <div className="space-y-6">
-      {settingGroups.map(group => {
-        const Icon = group.icon;
-        return (
-          <SpotlightCard key={group.title} className="rounded-2xl border border-gray-200 dark:border-[#3d4951] bg-white dark:bg-transparent p-6" spotlightColor="rgba(217, 162, 153, 0.2)">
-            <h3 className="text-lg font-bold text-gray-700 dark:text-white flex items-center gap-2 mb-5">
-              <Icon className="w-5 h-5 text-indigo-500 dark:text-red-600" />
-              {group.title}
-            </h3>
-            <div className="space-y-4">
-              {group.keys.map(key => (
-                <div key={key} className="flex items-center gap-4">
-                  <label className="w-48 text-sm font-medium text-gray-700 dark:text-[#d3d3d3] flex-shrink-0">
-                    {labelMap[key] || key}
-                  </label>
-                  <input
-                    type="text"
-                    value={editMap[key] || ''}
-                    onChange={(e) => setEditMap({ ...editMap, [key]: e.target.value })}
-                    className="flex-1 px-4 py-2.5 border border-gray-200 dark:border-[#3d4951] rounded-lg bg-white dark:bg-[#0b090a] text-gray-700 dark:text-white text-sm focus:ring-2 focus:ring-indigo-300 dark:focus:ring-red-400 focus:border-transparent transition-all"
-                  />
-                  <button
-                    onClick={() => handleSave(key)}
-                    disabled={savingKey === key}
-                    className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-white rounded-lg text-sm font-medium transition-colors disabled:opacity-50"
-                  >
-                    {savingKey === key ? 'Saving...' : 'Save'}
-                  </button>
-                </div>
-              ))}
-            </div>
-          </SpotlightCard>
-        );
-      })}
-    </div>
+    <section className="rounded-xl border border-line bg-surface p-6 shadow-card">
+      <h3 className="flex items-center gap-2 text-[15px] font-semibold text-ink">
+        <Settings className="h-5 w-5 text-brand" aria-hidden />
+        Screen text and timing
+      </h3>
+      <p className="mt-1 text-sm text-ink-muted">Applies to every TV. Layout and section visibility are set per screen in TV devices.</p>
+      <div className="mt-5 divide-y divide-line">
+        {fields.map((field) => (
+          <div key={field.key} className="grid gap-3 py-4 first:pt-0 last:pb-0 md:grid-cols-[minmax(0,220px)_minmax(0,1fr)_auto] md:items-center">
+            <label htmlFor={`setting-${field.key}`} className="text-sm font-medium text-ink">
+              {field.label}
+              <span className="mt-0.5 block text-xs font-normal text-ink-subtle">{field.hint}</span>
+            </label>
+            <input
+              id={`setting-${field.key}`}
+              type={field.type ?? 'text'}
+              min={field.type === 'number' ? 3 : undefined}
+              max={field.type === 'number' ? 120 : undefined}
+              value={editMap[field.key] ?? ''}
+              onChange={(e) => setEditMap({ ...editMap, [field.key]: e.target.value })}
+              className="h-9 w-full rounded-lg border border-line-strong bg-surface px-3 text-sm text-ink focus:border-brand focus:outline-none focus:ring-2 focus:ring-brand/25"
+            />
+            <button
+              type="button"
+              onClick={() => handleSave(field.key)}
+              disabled={savingKey === field.key || (editMap[field.key] ?? '') === (settings[field.key] ?? '')}
+              className="h-9 rounded-lg bg-brand px-4 text-sm font-semibold text-brand-fg transition-colors duration-quick hover:bg-brand-hover disabled:opacity-40"
+            >
+              {savingKey === field.key ? 'Saving…' : 'Save'}
+            </button>
+          </div>
+        ))}
+      </div>
+    </section>
   );
 }
 
@@ -1859,6 +1899,7 @@ function DevicesTab({
   onReload: () => Promise<void>;
   onNotice: (notice: UiNotice) => void;
 }) {
+  const confirmDialog = useConfirm();
   const [showForm, setShowForm] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -1891,11 +1932,16 @@ function DevicesTab({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const wasEditing = Boolean(editingId);
+    // Same rule as isSafeTvTarget(): other names make the TV snapshot API reject the screen.
+    if (!wasEditing && !/^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/.test(formData.name)) {
+      onNotice({ tone: 'error', title: 'Invalid device name', message: 'Start with a letter or digit; use up to 32 letters, digits, - or _.' });
+      return;
+    }
     setSaving(true);
     try {
       if (editingId) {
+        // The name is the key that content, layout and breaking-news settings point to, so it is not renamed.
         const res = await updateDevice(editingId, {
-          name: formData.name,
           label: formData.label || null,
           location: formData.location || null,
         });
@@ -1932,26 +1978,39 @@ function DevicesTab({
   };
 
   const handleDelete = async (id: string) => {
-    if (confirm('Delete this TV device? Content targeting it will need to be updated.')) {
+    const ok = await confirmDialog({
+      title: 'Delete this TV device?',
+      message: 'Announcements, ticker items and events aimed only at this screen will no longer be shown anywhere.',
+      confirmLabel: 'Delete device',
+      tone: 'danger',
+    });
+    if (!ok) return;
+    try {
       await deleteDevice(id);
       await onReload();
+    } catch (err) {
+      onNotice({ tone: 'error', title: 'Device was not deleted', message: err instanceof Error ? err.message : 'Please try again.' });
     }
   };
 
   const handleToggle = async (id: string, isActive: boolean) => {
-    await toggleDevice(id, !isActive);
-    await onReload();
+    try {
+      await toggleDevice(id, !isActive);
+      await onReload();
+    } catch (err) {
+      onNotice({ tone: 'error', title: 'Device was not changed', message: err instanceof Error ? err.message : 'Please try again.' });
+    }
   };
 
   return (
     <div className="space-y-4">
-      <div className="flex flex-col gap-4 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:flex-row sm:items-center sm:justify-between dark:border-[#3d4951] dark:bg-[#111418]">
+      <div className="flex flex-col gap-4 rounded-2xl border border-line bg-surface p-4 shadow-sm sm:flex-row sm:items-center sm:justify-between">
         <div>
           <div className="flex items-center gap-2">
-            <Tv className="h-4 w-4 text-[#0b7f72]" />
-            <h2 className="font-bold text-slate-900 dark:text-white">Screen registry</h2>
+            <Tv className="h-4 w-4 text-brand" />
+            <h2 className="font-bold text-ink">Screen registry</h2>
           </div>
-          <p className="mt-1 text-xs leading-5 text-slate-500 dark:text-[#b1a7a6]">
+          <p className="mt-1 text-xs leading-5 text-ink-muted">
             {devices.filter((device) => device.is_active).length} active of {devices.length} registered screens. Configure content visibility and room schedules per device.
           </p>
         </div>
@@ -1959,7 +2018,7 @@ function DevicesTab({
           whileHover={{ y: -1 }}
           whileTap={{ y: 0 }}
           onClick={() => setShowForm(true)}
-          className="inline-flex min-h-10 items-center justify-center gap-2 rounded-xl bg-[#0f2947] px-4 text-sm font-bold text-white shadow-sm transition-colors hover:bg-[#163a61] focus:outline-none focus:ring-4 focus:ring-[#0f2947]/15"
+          className="inline-flex min-h-10 items-center justify-center gap-2 rounded-xl bg-brand px-4 text-sm font-bold text-white shadow-sm transition-colors hover:bg-brand-hover focus:outline-none focus:ring-4 focus:ring-brand/25"
         >
           <Plus className="w-4 h-4" />
           Add TV Device
@@ -1972,56 +2031,58 @@ function DevicesTab({
       {/* Device form modal */}
       <AnimatePresence>
         {showForm && (
-          <div className="fixed inset-0 bg-black/80 backdrop-blur-sm flex items-center justify-center z-50 p-4">
+          <div className="fixed inset-0 bg-[rgb(8_20_15/0.55)] backdrop-blur-sm flex items-center justify-center z-50 p-4">
             <motion.div
               initial={{ opacity: 0, scale: 0.95 }}
               animate={{ opacity: 1, scale: 1 }}
               exit={{ opacity: 0, scale: 0.95 }}
-              className="bg-white dark:bg-[#161a1d] rounded-2xl shadow-2xl w-full max-w-md border border-gray-200 dark:border-[#3d4951]"
+              className="bg-surface rounded-2xl shadow-2xl w-full max-w-md border border-line"
             >
-              <div className="p-6 border-b border-gray-200 dark:border-[#3d4951]">
-                <h2 className="text-xl font-bold text-gray-700 dark:text-white">
+              <div className="p-6 border-b border-line">
+                <h2 className="text-xl font-bold text-ink">
                   {editingId ? 'Edit TV Device' : 'Add New TV Device'}
                 </h2>
               </div>
               <form onSubmit={handleSubmit} className="p-6 space-y-5">
                 <div>
-                  <label className="block text-sm font-medium text-gray-700 dark:text-[#d3d3d3] mb-2">Device Name *</label>
+                  <label className="block text-sm font-medium text-ink mb-2">Device Name *</label>
                   <input
                     type="text"
                     value={formData.name}
-                    onChange={(e) => setFormData({ ...formData, name: e.target.value.toUpperCase().replace(/[^A-Z0-9_-]/g, '') })}
+                    onChange={(e) => setFormData({ ...formData, name: e.target.value.toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 32) })}
+                    readOnly={Boolean(editingId)}
+                    aria-readonly={Boolean(editingId)}
                     placeholder="e.g., TV3"
-                    className="w-full px-4 py-3 border border-gray-200 dark:border-[#3d4951] rounded-lg bg-white dark:bg-[#0b090a] text-gray-700 dark:text-white placeholder-gray-400 dark:placeholder-[#b1a7a6]/60 focus:ring-2 focus:ring-indigo-300 dark:focus:ring-red-400 focus:border-transparent transition-all font-mono"
+                    className="w-full px-4 py-3 border border-line rounded-lg bg-surface text-ink placeholder-ink-subtle focus:ring-2 focus:ring-brand/25 focus:border-transparent transition-all font-mono"
                     required
                   />
-                  <p className="text-xs text-gray-400 dark:text-[#b1a7a6] mt-1">Unique identifier (uppercase, no spaces)</p>
+                  <p className="text-xs text-ink-subtle mt-1">{editingId ? 'The name cannot be changed: content and layout are linked to it.' : 'Unique identifier, up to 32 characters (letters, digits, - or _).'}</p>
                 </div>
                 <div>
-                  <label className="block text-sm font-medium text-gray-700 dark:text-[#d3d3d3] mb-2">Label</label>
+                  <label className="block text-sm font-medium text-ink mb-2">Label</label>
                   <input
                     type="text"
                     value={formData.label}
                     onChange={(e) => setFormData({ ...formData, label: e.target.value })}
                     placeholder="e.g., Seminar Room TV"
-                    className="w-full px-4 py-3 border border-gray-200 dark:border-[#3d4951] rounded-lg bg-white dark:bg-[#0b090a] text-gray-700 dark:text-white placeholder-gray-400 dark:placeholder-[#b1a7a6]/60 focus:ring-2 focus:ring-indigo-300 dark:focus:ring-red-400 focus:border-transparent transition-all"
+                    className="w-full px-4 py-3 border border-line rounded-lg bg-surface text-ink placeholder-ink-subtle focus:ring-2 focus:ring-brand/25 focus:border-transparent transition-all"
                   />
                 </div>
                 <div>
-                  <label className="block text-sm font-medium text-gray-700 dark:text-[#d3d3d3] mb-2">Location</label>
+                  <label className="block text-sm font-medium text-ink mb-2">Location</label>
                   <input
                     type="text"
                     value={formData.location}
                     onChange={(e) => setFormData({ ...formData, location: e.target.value })}
                     placeholder="e.g., 3rd Floor Corridor"
-                    className="w-full px-4 py-3 border border-gray-200 dark:border-[#3d4951] rounded-lg bg-white dark:bg-[#0b090a] text-gray-700 dark:text-white placeholder-gray-400 dark:placeholder-[#b1a7a6]/60 focus:ring-2 focus:ring-indigo-300 dark:focus:ring-red-400 focus:border-transparent transition-all"
+                    className="w-full px-4 py-3 border border-line rounded-lg bg-surface text-ink placeholder-ink-subtle focus:ring-2 focus:ring-brand/25 focus:border-transparent transition-all"
                   />
                 </div>
-                <div className="flex gap-3 pt-4 border-t border-gray-200 dark:border-[#3d4951]">
-                  <button type="button" onClick={resetForm} className="flex-1 px-4 py-3 border border-gray-200 dark:border-[#3d4951] rounded-lg text-gray-700 dark:text-[#d3d3d3] hover:bg-gray-50 dark:hover:bg-[#0b090a] font-medium transition-colors">
+                <div className="flex gap-3 pt-4 border-t border-line">
+                  <button type="button" onClick={resetForm} className="flex-1 px-4 py-3 border border-line rounded-lg text-ink hover:bg-surface-muted font-medium transition-colors">
                     Cancel
                   </button>
-                  <button type="submit" disabled={saving} className="flex-1 px-4 py-3 bg-slate-800 hover:bg-slate-700 text-white rounded-lg font-medium transition-colors disabled:opacity-50">
+                  <button type="submit" disabled={saving} className="flex-1 px-4 py-3 bg-brand hover:bg-brand-hover text-white rounded-lg font-medium transition-colors disabled:opacity-50">
                     {saving ? 'Saving...' : editingId ? 'Update' : 'Add Device'}
                   </button>
                 </div>
@@ -2033,10 +2094,10 @@ function DevicesTab({
 
       {/* Device list */}
       {devices.length === 0 ? (
-        <SpotlightCard className="rounded-2xl border border-gray-200 dark:border-[#3d4951] bg-white dark:bg-transparent p-12 text-center" spotlightColor="rgba(217, 162, 153, 0.2)">
-          <Tv className="w-12 h-12 text-gray-400 dark:text-[#b1a7a6]/70 mx-auto mb-4" />
-          <h3 className="text-lg font-medium text-gray-700 dark:text-white mb-2">No TV Devices</h3>
-          <p className="text-gray-400 dark:text-[#b1a7a6]">Add TV devices to target content to specific screens</p>
+        <SpotlightCard className="rounded-2xl border border-line bg-surface p-12 text-center" spotlightColor="rgba(217, 162, 153, 0.2)">
+          <Tv className="w-12 h-12 text-ink-subtle mx-auto mb-4" />
+          <h3 className="text-lg font-medium text-ink mb-2">No TV Devices</h3>
+          <p className="text-ink-subtle">Add TV devices to target content to specific screens</p>
         </SpotlightCard>
       ) : (
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
@@ -2045,7 +2106,7 @@ function DevicesTab({
               key={device.id}
               initial={{ opacity: 0, y: 10 }}
               animate={{ opacity: 1, y: 0 }}
-              className={`rounded-2xl border border-slate-200 bg-white p-5 shadow-sm transition-all hover:-translate-y-0.5 hover:border-[#0b7f72]/50 hover:shadow-md dark:border-[#3d4951] dark:bg-[#161a1d] dark:hover:border-[#0b7f72]/60 ${
+              className={`rounded-2xl border border-line bg-surface p-5 shadow-sm transition-all hover:-translate-y-0.5 hover:border-brand/50 hover:shadow-md    ${
                 !device.is_active && 'opacity-60'
               }`}
             >
@@ -2053,59 +2114,71 @@ function DevicesTab({
                 <div className="flex items-center gap-3">
                   <div className={`w-12 h-12 rounded-xl flex items-center justify-center ${
                     device.is_active
-                      ? 'bg-slate-800'
-                      : 'bg-gray-50 dark:bg-[#3d4951]/30'
+                      ? 'bg-brand'
+                      : 'bg-surface-muted '
                   }`}>
                     <Tv className="w-6 h-6 text-white" />
                   </div>
                   <div>
-                    <h3 className="text-lg font-bold text-gray-700 dark:text-white font-mono">{device.name}</h3>
-                    {device.label && <p className="text-sm text-gray-400 dark:text-[#b1a7a6]">{device.label}</p>}
+                    <h3 className="text-lg font-bold text-ink font-mono">{device.name}</h3>
+                    {device.label && <p className="text-sm text-ink-subtle">{device.label}</p>}
                   </div>
                 </div>
                 {!device.is_active && (
-                  <span className="px-2 py-0.5 rounded text-xs font-medium bg-gray-50 dark:bg-[#3d4951]/30 text-gray-400 dark:text-[#b1a7a6]">
+                  <span className="px-2 py-0.5 rounded text-xs font-medium bg-surface-muted text-ink-subtle">
                     INACTIVE
                   </span>
                 )}
               </div>
 
               {device.location && (
-                <div className="flex items-center gap-2 text-sm text-gray-400 dark:text-[#b1a7a6] mb-4">
+                <div className="flex items-center gap-2 text-sm text-ink-subtle mb-4">
                   <MapPin className="w-4 h-4" />
                   {device.location}
                 </div>
               )}
 
-              {/* Room Schedule Toggle */}
-              <div className="flex items-center justify-between mb-4 px-3 py-2.5 rounded-lg border border-gray-200 dark:border-[#3d4951] bg-white/50 dark:bg-[#0b090a]/50">
-                <div className="flex items-center gap-2">
-                  <Calendar className="w-4 h-4 text-gray-400 dark:text-[#b1a7a6]" />
-                  <span className="text-sm text-gray-700 dark:text-[#d3d3d3]">Room Schedule</span>
-                </div>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={device.show_room_schedule}
-                  aria-label={`Show room schedule on ${device.name}`}
-                  onClick={async () => {
-                    await toggleDeviceRoomSchedule(device.id, !device.show_room_schedule);
-                    await onReload();
-                  }}
-                  className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors ${
-                    device.show_room_schedule
-                      ? 'bg-emerald-500'
-                      : 'bg-gray-300 dark:bg-gray-600'
-                  }`}
-                >
-                  <span className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${
-                    device.show_room_schedule ? 'translate-x-6' : 'translate-x-1'
-                  }`} />
-                </button>
+              {/* Side panels: room schedule and faculty info */}
+              <div className="mb-4 px-3 py-3 rounded-lg border border-line bg-white/50 space-y-2.5">
+                {([
+                  { key: 'schedule', label: 'Room Schedule', icon: Calendar, on: device.show_room_schedule, toggle: toggleDeviceRoomSchedule },
+                  { key: 'faculty', label: 'Faculty Info', icon: Users, on: device.show_faculty_info === true, toggle: toggleDeviceFacultyInfo },
+                ] as const).map((panel) => (
+                  <div key={panel.key} className="flex items-center justify-between">
+                    <div className="flex items-center gap-2">
+                      <panel.icon className="w-4 h-4 text-ink-subtle" aria-hidden />
+                      <span className="text-sm text-ink">{panel.label}</span>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={panel.on}
+                      aria-label={`Show ${panel.label.toLowerCase()} on ${device.name}`}
+                      onClick={async () => {
+                        try {
+                          await panel.toggle(device.id, !panel.on);
+                          await onReload();
+                        } catch (err) {
+                          onNotice({ tone: 'error', title: `Could not update ${panel.label}`, message: err instanceof Error ? err.message : String(err) });
+                        }
+                      }}
+                      className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/50 focus-visible:ring-offset-2 ${
+                        panel.on ? 'bg-success' : 'bg-gray-300 '
+                      }`}
+                    >
+                      <span className={`inline-block h-4 w-4 transform rounded-full bg-surface transition-transform ${
+                        panel.on ? 'translate-x-6' : 'translate-x-1'
+                      }`} />
+                    </button>
+                  </div>
+                ))}
+                {device.show_faculty_info && (
+                  <p className="text-xs text-ink-subtle">Shows the department head and each teacher in turn. Photos come from Teacher Info.</p>
+                )}
               </div>
 
-              <div className="mb-4 px-3 py-3 rounded-lg border border-gray-200 dark:border-[#3d4951] bg-white/50 dark:bg-[#0b090a]/50 space-y-2.5">
-                <p className="text-xs font-medium text-gray-400 dark:text-[#b1a7a6] uppercase tracking-wide">
+              <div className="mb-4 px-3 py-3 rounded-lg border border-line bg-white/50 space-y-2.5">
+                <p className="text-xs font-medium text-ink-subtle">
                   Display Content
                 </p>
 
@@ -2115,7 +2188,7 @@ function DevicesTab({
 
                   return (
                     <div key={section} className="flex items-center justify-between">
-                      <span className="text-sm text-gray-700 dark:text-[#d3d3d3]">{label}</span>
+                      <span className="text-sm text-ink">{label}</span>
                       <button
                         type="button"
                         role="switch"
@@ -2125,11 +2198,11 @@ function DevicesTab({
                           await handleToggleDeviceSection(device.name, section, enabled);
                         }}
                         className={`relative inline-flex h-5 w-10 items-center rounded-full transition-colors ${
-                          enabled ? 'bg-emerald-500' : 'bg-gray-300 dark:bg-gray-600'
+                          enabled ? 'bg-success' : 'bg-gray-300 '
                         }`}
                       >
                         <span
-                          className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white transition-transform ${
+                          className={`inline-block h-3.5 w-3.5 transform rounded-full bg-surface transition-transform ${
                             enabled ? 'translate-x-5' : 'translate-x-1'
                           }`}
                         />
@@ -2141,10 +2214,10 @@ function DevicesTab({
 
 
 
-              <div className="flex items-center gap-2 pt-3 border-t border-gray-200 dark:border-[#3d4951]">
+              <div className="flex items-center gap-2 pt-3 border-t border-line">
                 <button
                   onClick={() => handleToggle(device.id, device.is_active)}
-                  className={`p-2 rounded-lg transition-colors ${device.is_active ? 'text-emerald-400 hover:bg-emerald-500/10' : 'text-gray-400 dark:text-white/40 hover:bg-white/5'}`}
+                  className={`p-2 rounded-lg transition-colors ${device.is_active ? 'text-success hover:bg-success-soft' : 'text-ink-subtle  hover:bg-white/5'}`}
                   title={device.is_active ? 'Deactivate' : 'Activate'}
                 >
                   <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -2155,12 +2228,12 @@ function DevicesTab({
                     )}
                   </svg>
                 </button>
-                <button onClick={() => handleEdit(device)} className="p-2 rounded-lg text-gray-400 dark:text-[#d3d3d3] hover:bg-gray-50 dark:hover:bg-[#d3d3d3]/10 transition-colors" title="Edit">
+                <button onClick={() => handleEdit(device)} className="p-2 rounded-lg text-ink-subtle hover:bg-surface-muted transition-colors" title="Edit">
                   <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
                   </svg>
                 </button>
-                <button onClick={() => handleDelete(device.id)} className="p-2 rounded-lg text-red-400 hover:bg-red-500/10 transition-colors" title="Delete">
+                <button onClick={() => handleDelete(device.id)} className="p-2 rounded-lg text-danger hover:bg-danger-soft transition-colors" title="Delete">
                   <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
                   </svg>
@@ -2292,30 +2365,30 @@ function LayoutConfigPanel({
   };
 
   return (
-    <div className="mb-6 rounded-2xl border border-gray-200 dark:border-[#3d4951] bg-white dark:bg-transparent overflow-hidden shadow-sm backdrop-blur-md">
+    <div className="mb-6 rounded-2xl border border-line bg-surface overflow-hidden shadow-sm backdrop-blur-md">
       {/* Header / Toggle */}
       <button
         onClick={() => setExpanded(!expanded)}
-        className="w-full flex items-center justify-between px-6 py-4 hover:bg-gray-50/50 dark:hover:bg-[#161a1d]/50 transition-colors"
+        className="w-full flex items-center justify-between px-6 py-4 hover:bg-gray-50/50 transition-colors"
       >
         <div className="flex items-center gap-3">
-          <SlidersHorizontal className="w-5 h-5 text-indigo-500 dark:text-red-600" />
+          <SlidersHorizontal className="w-5 h-5 text-brand" />
           <div className="text-left">
-            <span className="text-sm font-bold text-gray-700 dark:text-white">
+            <span className="text-sm font-bold text-ink">
               Layout Sizing Configuration ({target === 'all' ? 'Global' : target})
             </span>
-            <p className="text-xs text-gray-400 dark:text-[#b1a7a6]">
-              Resize Events, Schedule, Ticker, Headlines, and Breaking News per TV or globally
+            <p className="text-xs text-ink-subtle">
+              Resize Events, Schedule, Ticker, Headlines, and Breaking News. Global save replaces sizing on every TV.
             </p>
           </div>
           {!isDefault && (
-            <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-indigo-100 dark:bg-red-500/20 text-indigo-600 dark:text-red-400">
+            <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-brand-soft text-brand">
               CUSTOM
             </span>
           )}
         </div>
         <svg
-          className={`w-5 h-5 text-gray-400 transition-transform ${expanded ? 'rotate-180' : ''}`}
+          className={`w-5 h-5 text-ink-subtle transition-transform ${expanded ? 'rotate-180' : ''}`}
           fill="none" stroke="currentColor" viewBox="0 0 24 24"
         >
           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
@@ -2324,16 +2397,16 @@ function LayoutConfigPanel({
 
       {/* Expandable Content */}
       {expanded && (
-        <div className="px-6 pb-6 space-y-5 border-t border-gray-200 dark:border-[#3d4951] pt-6">
+        <div className="px-6 pb-6 space-y-5 border-t border-line pt-6">
           {/* Target TV Selector */}
-          <div className="flex items-center gap-3 bg-slate-50 dark:bg-[#161a1d] p-3 rounded-xl border border-gray-200 dark:border-[#3d4951] max-w-sm">
-            <label className="text-xs font-bold text-gray-500 dark:text-[#b1a7a6] whitespace-nowrap">
+          <div className="flex items-center gap-3 bg-surface-muted p-3 rounded-xl border border-line max-w-sm">
+            <label className="text-xs font-bold text-ink-muted whitespace-nowrap">
               Configure Target:
             </label>
             <select
               value={target}
               onChange={(e) => setTarget(e.target.value)}
-              className="flex-1 px-3 py-1.5 border border-gray-200 dark:border-[#3d4951] rounded-lg bg-white dark:bg-[#0b090a] text-gray-700 dark:text-white text-xs font-semibold focus:ring-2 focus:ring-indigo-300 dark:focus:ring-red-400 focus:border-transparent transition-all outline-none"
+              className="flex-1 px-3 py-1.5 border border-line rounded-lg bg-surface text-ink text-xs font-semibold focus:ring-2 focus:ring-brand/25 focus:border-transparent transition-all outline-none"
             >
               <option value="all">All TVs (Global Defaults)</option>
               {devices.map((dev) => (
@@ -2348,10 +2421,10 @@ function LayoutConfigPanel({
             {/* Events vs Schedule Width */}
             <div className="space-y-2">
               <div className="flex items-center justify-between">
-                <label className="text-xs font-semibold text-gray-500 dark:text-[#b1a7a6]">
+                <label className="text-xs font-semibold text-ink-muted">
                   Events Panel Width
                 </label>
-                <span className="text-xs font-mono font-bold text-indigo-500 dark:text-red-400">
+                <span className="text-xs font-mono font-bold text-brand">
                   {localEvents}% / {scheduleFlex}%
                 </span>
               </div>
@@ -2361,11 +2434,11 @@ function LayoutConfigPanel({
                 max={90}
                 value={localEvents}
                 onChange={(e) => setLocalEvents(Number(e.target.value))}
-                className="w-full h-1.5 rounded-full appearance-none cursor-pointer accent-indigo-500 dark:accent-red-600"
+                className="w-full h-1.5 rounded-full appearance-none cursor-pointer accent-indigo-500"
                 style={{ background: `linear-gradient(to right, #6366f1 ${localEvents}%, #e5e7eb ${localEvents}%)` }}
               />
               {/* Preview bar */}
-              <div className="flex rounded-lg overflow-hidden h-4 border border-gray-200 dark:border-[#3d4951]">
+              <div className="flex rounded-lg overflow-hidden h-4 border border-line">
                 <div
                   className="flex items-center justify-center text-[9px] font-bold text-white"
                   style={{ width: `${localEvents}%`, background: '#091428' }}
@@ -2384,10 +2457,10 @@ function LayoutConfigPanel({
             {/* Current vs Upcoming Height */}
             <div className="space-y-2">
               <div className="flex items-center justify-between">
-                <label className="text-xs font-semibold text-gray-500 dark:text-[#b1a7a6]">
+                <label className="text-xs font-semibold text-ink-muted">
                   Current Period Height
                 </label>
-                <span className="text-xs font-mono font-bold text-emerald-500 dark:text-emerald-400">
+                <span className="text-xs font-mono font-bold text-success">
                   {localCurrent}% / {upcomingFlex}%
                 </span>
               </div>
@@ -2401,7 +2474,7 @@ function LayoutConfigPanel({
                 style={{ background: `linear-gradient(to right, #10b981 ${localCurrent}%, #e5e7eb ${localCurrent}%)` }}
               />
               {/* Preview bar */}
-              <div className="flex rounded-lg overflow-hidden h-4 border border-gray-200 dark:border-[#3d4951]">
+              <div className="flex rounded-lg overflow-hidden h-4 border border-line">
                 <div
                   className="flex items-center justify-center text-[9px] font-bold text-white"
                   style={{ width: `${localCurrent}%`, background: '#004d40' }}
@@ -2420,10 +2493,10 @@ function LayoutConfigPanel({
             {/* Ticker Bar Height */}
             <div className="space-y-2">
               <div className="flex items-center justify-between">
-                <label className="text-xs font-semibold text-gray-500 dark:text-[#b1a7a6]">
+                <label className="text-xs font-semibold text-ink-muted">
                   Ticker Bar Height
                 </label>
-                <span className="text-xs font-mono font-bold text-teal-500 dark:text-teal-400">
+                <span className="text-xs font-mono font-bold text-teal-500">
                   {localTicker}px
                 </span>
               </div>
@@ -2437,8 +2510,8 @@ function LayoutConfigPanel({
                 style={{ background: `linear-gradient(to right, #00796b ${((localTicker - 20) / 60) * 100}%, #e5e7eb ${((localTicker - 20) / 60) * 100}%)` }}
               />
               {/* Visual preview slot */}
-              <div 
-                className="rounded-lg flex items-center justify-center text-[9px] font-bold text-white border border-gray-200 dark:border-[#3d4951] transition-all"
+              <div
+                className="rounded-lg flex items-center justify-center text-[9px] font-bold text-white border border-line transition-all"
                 style={{ height: `${Math.max(16, localTicker * 0.6)}px`, background: 'linear-gradient(135deg, #00796b, #004d40)' }}
               >
                 Ticker Preview ({localTicker}px)
@@ -2448,10 +2521,10 @@ function LayoutConfigPanel({
             {/* Headlines Bar Height */}
             <div className="space-y-2">
               <div className="flex items-center justify-between">
-                <label className="text-xs font-semibold text-gray-500 dark:text-[#b1a7a6]">
+                <label className="text-xs font-semibold text-ink-muted">
                   Headlines Bar Height
                 </label>
-                <span className="text-xs font-mono font-bold text-amber-500 dark:text-amber-400">
+                <span className="text-xs font-mono font-bold text-warning">
                   {localHeadlines}px
                 </span>
               </div>
@@ -2465,8 +2538,8 @@ function LayoutConfigPanel({
                 style={{ background: `linear-gradient(to right, #d97706 ${((localHeadlines - 20) / 60) * 100}%, #e5e7eb ${((localHeadlines - 20) / 60) * 100}%)` }}
               />
               {/* Visual preview slot */}
-              <div 
-                className="rounded-lg flex items-center justify-center text-[9px] font-bold text-[#091428] border border-gray-200 dark:border-[#3d4951] transition-all"
+              <div
+                className="rounded-lg flex items-center justify-center text-[9px] font-bold text-ink border border-line transition-all"
                 style={{ height: `${Math.max(16, localHeadlines * 0.6)}px`, background: 'linear-gradient(135deg, #ffc107, #ffb300)' }}
               >
                 Headlines Preview ({localHeadlines}px)
@@ -2476,10 +2549,10 @@ function LayoutConfigPanel({
             {/* Breaking News Height */}
             <div className="space-y-2">
               <div className="flex items-center justify-between">
-                <label className="text-xs font-semibold text-gray-500 dark:text-[#b1a7a6]">
+                <label className="text-xs font-semibold text-ink-muted">
                   Breaking News Height
                 </label>
-                <span className="text-xs font-mono font-bold text-rose-500 dark:text-rose-400">
+                <span className="text-xs font-mono font-bold text-rose-500">
                   {localBreaking}px
                 </span>
               </div>
@@ -2493,8 +2566,8 @@ function LayoutConfigPanel({
                 style={{ background: `linear-gradient(to right, #f43f5e ${((localBreaking - 30) / 90) * 100}%, #e5e7eb ${((localBreaking - 30) / 90) * 100}%)` }}
               />
               {/* Visual preview slot */}
-              <div 
-                className="rounded-lg flex items-center justify-center text-[9px] font-bold text-white border border-rose-300 dark:border-rose-900/40 transition-all animate-breaking-pulse"
+              <div
+                className="rounded-lg flex items-center justify-center text-[9px] font-bold text-white border border-rose-300 transition-all animate-breaking-pulse"
                 style={{ height: `${Math.max(16, localBreaking * 0.6)}px`, background: 'linear-gradient(135deg, #e11d48, #be123c)' }}
               >
                 Breaking Preview ({localBreaking}px)
@@ -2503,11 +2576,11 @@ function LayoutConfigPanel({
           </div>
 
           {/* Actions */}
-          <div className="flex items-center justify-end gap-3 pt-3 border-t border-gray-100 dark:border-[#3d4951]/50">
+          <div className="flex items-center justify-end gap-3 pt-3 border-t border-line">
             <button
               onClick={handleReset}
               disabled={saving || isDefault}
-              className="flex items-center gap-1.5 px-4 py-2 border border-gray-200 dark:border-[#3d4951] text-gray-500 dark:text-[#b1a7a6] hover:bg-gray-50 dark:hover:bg-[#161a1d] rounded-lg text-xs font-medium transition-colors disabled:opacity-40"
+              className="flex items-center gap-1.5 px-4 py-2 border border-line text-ink-muted hover:bg-surface-muted rounded-lg text-xs font-medium transition-colors disabled:opacity-40"
               title="Reset to defaults"
             >
               <RotateCcw className="w-3.5 h-3.5" />
@@ -2516,7 +2589,7 @@ function LayoutConfigPanel({
             <button
               onClick={handleSave}
               disabled={saving || !hasChanges}
-              className="flex items-center justify-center gap-1.5 px-5 py-2 bg-slate-800 hover:bg-slate-700 text-white rounded-lg text-xs font-semibold transition-colors disabled:opacity-40"
+              className="flex items-center justify-center gap-1.5 px-5 py-2 bg-brand hover:bg-brand-hover text-white rounded-lg text-xs font-semibold transition-colors disabled:opacity-40"
             >
               {saving ? 'Saving…' : `Save Layout Configuration`}
             </button>

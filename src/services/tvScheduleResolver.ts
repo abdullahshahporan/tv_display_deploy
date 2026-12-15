@@ -38,16 +38,18 @@ function normalizeRoutine(
     id: text(row.id, `${source}-${date}-${text(row.room_number)}-${text(row.start_time)}`),
     source,
     date,
-    roomNumber: text(row.room_number, 'TBA'),
+    roomNumber: text(row.room_number),
     startTime: text(row.start_time),
     endTime: text(row.end_time),
     section: nullableText(row.section),
     courseCode: text(course?.code, source === 'admin-booking' ? 'Reserved' : 'N/A'),
     courseTitle: text(course?.title, text(course?.code, 'Reserved')),
-    teacherName: nullableText(teacher?.full_name) || nullableText(offering?.external_teacher_name),
+    teacherName: nullableText(teacher?.full_name) || nullableText(offering?.external_teacher_full_name) || nullableText(offering?.external_teacher_name),
     term: nullableText(offering?.term),
     session: nullableText(offering?.session),
     bookingType: nullableText(row.booking_type),
+    classLabel: nullableText(row.class_label),
+    slotKind: row.slot_kind === 'supervisor' ? 'supervisor' : 'class',
   };
 }
 
@@ -58,7 +60,13 @@ function withinDateRange(row: Row, date: string): boolean {
 }
 
 function dedupeKey(slot: RoutineDisplaySlot): string {
-  return `${slot.date}|${slot.roomNumber}|${slot.startTime}|${slot.endTime}`;
+  return `${slot.date}|${slot.roomNumber}|${slot.startTime}|${slot.endTime}|${slot.courseCode}|${slot.classLabel || ''}|${slot.section || ''}|${slot.term || ''}|${slot.session || ''}`;
+}
+
+function roomOccupied(slots: Map<string, RoutineDisplaySlot>, slot: RoutineDisplaySlot): boolean {
+  return !!slot.roomNumber && [...slots.values()].some((existing) =>
+    existing.roomNumber === slot.roomNumber && existing.startTime === slot.startTime && existing.endTime === slot.endTime,
+  );
 }
 
 export async function resolveTvScheduleRange(
@@ -125,13 +133,20 @@ export async function resolveTvScheduleRange(
     for (const row of (routineResult.data ?? []) as unknown as Row[]) {
       const hasDateScope = !!nullableText(row.valid_from) || !!nullableText(row.valid_until);
       if (
-        (!hasDateScope && Number(row.day_of_week) !== weekday) ||
-        (hasDateScope && !withinDateRange(row, date))
+        Number(row.day_of_week) !== weekday || (hasDateScope && !withinDateRange(row, date))
       ) {
         continue;
       }
       const slot = normalizeRoutine(row, date);
-      slots.set(dedupeKey(slot), slot);
+      const key = dedupeKey(slot);
+      const existing = slots.get(key);
+      // A combined class is one row per teacher: show both names, not the last one.
+      if (existing && existing.courseCode === slot.courseCode && slot.teacherName &&
+          !(existing.teacherName ?? '').split(' / ').includes(slot.teacherName)) {
+        slots.set(key, { ...existing, teacherName: existing.teacherName ? `${existing.teacherName} / ${slot.teacherName}` : slot.teacherName });
+      } else if (!existing) {
+        slots.set(key, slot);
+      }
     }
 
     for (const row of crRows.filter((item) => item.request_date === date)) {
@@ -153,7 +168,7 @@ export async function resolveTvScheduleRange(
         session: nullableText(row.session),
         bookingType: null,
       };
-      if (!slots.has(dedupeKey(slot))) slots.set(dedupeKey(slot), slot);
+      if (!roomOccupied(slots, slot)) slots.set(dedupeKey(slot), slot);
     }
 
     for (const row of ((teacherResult.data ?? []) as unknown as Row[]).filter(
@@ -164,7 +179,7 @@ export async function resolveTvScheduleRange(
         date,
         'teacher-booking',
       );
-      if (!slots.has(dedupeKey(slot))) slots.set(dedupeKey(slot), slot);
+      if (!roomOccupied(slots, slot)) slots.set(dedupeKey(slot), slot);
     }
 
     for (const row of ((adminResult.data ?? []) as unknown as Row[]).filter(
@@ -186,7 +201,7 @@ export async function resolveTvScheduleRange(
         session: null,
         bookingType: nullableText(row.booking_type),
       };
-      if (!slots.has(dedupeKey(slot))) slots.set(dedupeKey(slot), slot);
+      if (!roomOccupied(slots, slot)) slots.set(dedupeKey(slot), slot);
     }
 
     days[date] = [...slots.values()].sort(

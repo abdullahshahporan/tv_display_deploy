@@ -6,8 +6,9 @@
 
 import { NextRequest, NextResponse } from 'next/server';
 import { hashPassword, generateTeacherPassword } from '@/lib/passwordUtils';
+import { randomBytes } from 'crypto';
 import { badRequest, internalError, conflict, noContent, ok } from '@/lib/apiResponse';
-import { requireField, requireFields, runValidations, validateEmail } from '@/lib/validators';
+import { PHOTO_URL_REGEX, requireField, requireFields, runValidations } from '@/lib/validators';
 import { WITH_PROFILE } from '@/lib/queryConstants';
 import { getSupabaseAdmin, isSupabaseAdminConfigured } from '@/lib/supabaseAdmin';
 import { requireServerSession } from '@/lib/serverAuth';
@@ -41,18 +42,25 @@ export const POST = withAdminRateLimit(async function POST(request: NextRequest)
   try {
     const db = getSupabaseAdmin();
     const body = await request.json();
-    const { full_name, email, phone, designation, password } = body;
+    const { designation } = body;
+    const short_code = String(body.short_code ?? '').trim().toUpperCase();
+    const full_name = String(body.full_name ?? '').trim();
+    const phone = String(body.phone ?? '').trim();
+    const photo_url = String(body.photo_url ?? '').trim();
+    if (photo_url && !PHOTO_URL_REGEX.test(photo_url)) return badRequest('Photo must be an uploaded image or an http(s) link');
 
     const validationError = runValidations(
-      requireFields({ full_name, email, designation }),
-      validateEmail(email ?? ''),
+      requireFields({ full_name, short_code, designation, phone }),
     );
     if (validationError) return badRequest(validationError);
+    if (!/^[A-Z0-9]{1,12}$/.test(short_code)) return badRequest('Short code must be 1-12 letters or digits');
 
-    // Generate UUID and password
+    const { data: existing } = await db.from('teachers').select('user_id').eq('teacher_uid', short_code).limit(1);
+    if (existing?.length) return conflict('A teacher with this short code already exists');
+
+    // A profile row is required by the schema; teachers do not receive a sign-in password.
     const tempUserId = crypto.randomUUID();
-    const plainPassword = password || generateTeacherPassword();
-    const passwordHash = await hashPassword(plainPassword);
+    const passwordHash = await hashPassword(randomBytes(32).toString('hex'));
 
     // 1. Create profile (auth only)
     const { error: profileError } = await db
@@ -60,22 +68,26 @@ export const POST = withAdminRateLimit(async function POST(request: NextRequest)
       .insert({
         user_id: tempUserId,
         role: 'TEACHER',
-        email,
+        email: `manual-${short_code.toLowerCase()}@teacher.local`,
         password_hash: passwordHash,
         is_active: true,
       });
 
     if (profileError) {
-      if (isDuplicateError(profileError)) return conflict('A teacher with this email already exists');
+      if (isDuplicateError(profileError)) return conflict('A teacher with this short code already exists');
       throw profileError;
     }
 
     // 2. Create teacher record
     const { error: teacherError } = await db
       .from('teachers')
-      .insert({ user_id: tempUserId, full_name, phone, designation });
+      .insert({ user_id: tempUserId, teacher_uid: short_code, full_name, phone, designation, department: 'CSE', photo_url: photo_url || null });
 
-    if (teacherError) throw teacherError;
+    if (teacherError) {
+      // Remove the orphan login so the email can be used again.
+      await db.from('profiles').delete().eq('user_id', tempUserId);
+      throw teacherError;
+    }
 
     // 3. Fetch complete teacher data
     const { data: teacherData, error: fetchError } = await db
@@ -86,7 +98,7 @@ export const POST = withAdminRateLimit(async function POST(request: NextRequest)
 
     if (fetchError) throw fetchError;
 
-    return ok({ ...teacherData, generatedPassword: plainPassword });
+    return ok(teacherData);
   } catch (error: unknown) {
     return internalError(extractErrorMessage(error, 'Failed to add teacher'));
   }
@@ -150,7 +162,7 @@ export const PATCH = withAdminRateLimit(async function PATCH(request: NextReques
   try {
     const db = getSupabaseAdmin();
     const body = await request.json();
-    const { userId, action, full_name, phone, designation } = body;
+    const { userId, action, full_name, phone, designation, short_code, photo_url } = body;
 
     const idCheck = requireField(userId, 'User ID');
     if (!idCheck.valid) return badRequest(idCheck.error!);
@@ -187,10 +199,22 @@ export const PATCH = withAdminRateLimit(async function PATCH(request: NextReques
 
     // ── Update profile ──
     if (action === 'update_profile') {
-      const teacherUpdates: Record<string, string> = {};
-      if (full_name) teacherUpdates.full_name = full_name;
-      if (phone) teacherUpdates.phone = phone;
+      const teacherUpdates: Record<string, string | null> = {};
+      if (typeof full_name === 'string' && full_name.trim()) teacherUpdates.full_name = full_name.trim();
+      // An empty string clears the phone (column is NOT NULL, so '' not null).
+      if (typeof phone === 'string') teacherUpdates.phone = phone.trim();
       if (designation) teacherUpdates.designation = designation;
+      if (typeof short_code === 'string') {
+        const code = short_code.trim().toUpperCase();
+        if (!/^[A-Z0-9]{1,12}$/.test(code)) return badRequest('Short code must be 1-12 letters or digits');
+        teacherUpdates.teacher_uid = code;
+      }
+      // An empty string removes the photo.
+      if (typeof photo_url === 'string') {
+        const url = photo_url.trim();
+        if (url && !PHOTO_URL_REGEX.test(url)) return badRequest('Photo must be an uploaded image or an http(s) link');
+        teacherUpdates.photo_url = url || null;
+      }
 
       if (Object.keys(teacherUpdates).length > 0) {
         const { error } = await db

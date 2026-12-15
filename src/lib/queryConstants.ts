@@ -29,9 +29,9 @@ export const COURSE_OFFERING_WITH_DETAILS = `
 export const ROUTINE_SLOT_WITH_DETAILS = `
   *,
   course_offerings!inner (
-    id, term, session, batch, external_teacher_name,
+    id, term, session, batch, external_teacher_name, external_teacher_full_name, external_teacher_department,
     courses (code, title, credit, course_type),
-    teachers!course_offerings_teacher_user_id_fkey (full_name, teacher_uid)
+    teachers!course_offerings_teacher_user_id_fkey (full_name, teacher_uid, designation)
   ),
   rooms (room_number, room_type)
 ` as const;

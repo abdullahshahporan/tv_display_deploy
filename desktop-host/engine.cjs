@@ -53,7 +53,7 @@ function detached(file, args, options = {}) {
   const log = fs.openSync(options.log, 'a');
   const child = spawn(file, args, {
     cwd: options.cwd || resources, env: options.env || process.env,
-    detached: true, windowsHide: true, stdio: ['ignore', log, log],
+    detached: options.detached !== false, windowsHide: true, stdio: ['ignore', log, log],
   });
   fs.closeSync(log);
   workers.push({ child, file });
@@ -116,7 +116,11 @@ async function startPostgres(p, config) {
   }
   const status = await run(postgresExe('pg_ctl'), ['-D', p.cluster, 'status'], { env: pgEnv(config) }).then(() => true, () => false);
   if (!status) {
-    detached(postgresExe('postgres'), ['-D', p.cluster, '-h', '127.0.0.1', '-p', String(pgPort)], { env: pgEnv(config), log: path.join(p.logs, 'postgres.log') });
+    // On Windows, detaching the postmaster leaves each worker without an
+    // inherited console, so PostgreSQL creates a visible console per worker.
+    detached(postgresExe('postgres'), ['-D', p.cluster, '-h', '127.0.0.1', '-p', String(pgPort)], {
+      env: pgEnv(config), log: path.join(p.logs, 'postgres.log'), detached: process.platform !== 'win32',
+    });
     let running = false;
     for (let n = 0; n < 30; n++) {
       await new Promise((resolve) => setTimeout(resolve, 500));
@@ -177,10 +181,13 @@ async function updateOnly() {
   await ensureAdmin(config);
   return `Database ready at schema version ${version}. Existing records were kept.\nData: ${p.root}`;
 }
-async function start() {
+/** onProgress(label) lets the splash window show which startup step is running. */
+async function start(onProgress = () => {}) {
   const p = paths(); ensureFolders(p);
   const config = getConfig(p);
+  onProgress('Starting the database');
   await startPostgres(p, config);
+  onProgress('Checking the database schema');
   await applySchema(p, config);
   await ensureAdmin(config);
 
@@ -198,6 +205,7 @@ async function start() {
     await fetch(`http://127.0.0.1:${apiPort}/`, { signal: AbortSignal.timeout(700) });
     throw new Error(`Port ${apiPort} is already in use. Close the previous interface instance.`);
   } catch (error) { if (String(error.message).includes('already in use')) throw error; }
+  onProgress('Starting the data service');
   detached(resourceFile('postgrest.exe', 'vendor/postgrest/postgrest.exe'), [], { env: apiEnv, log: path.join(p.logs, 'postgrest.log') });
   await waitFor(`http://127.0.0.1:${apiPort}/`, 'PostgREST');
 
@@ -219,16 +227,18 @@ async function start() {
     await fetch(`http://127.0.0.1:${webPort}/`, { signal: AbortSignal.timeout(700) });
     throw new Error(`Port ${webPort} is already in use. Close the previous interface instance.`);
   } catch (error) { if (String(error.message).includes('already in use')) throw error; }
+  onProgress('Starting the dashboard');
   detached(resourceFile('node.exe', 'vendor/node.exe'), [path.join(web, 'server.js')], { cwd: web, env: webEnv, log: path.join(p.logs, 'web.log') });
   await waitFor(`http://127.0.0.1:${webPort}/dashboard`, 'Dashboard');
   return { version: 1, dataRoot: p.root };
 }
 
 if (require.main === module) {
-  const task = process.argv.includes('--database-update') ? updateOnly : start;
+  const updateMode = process.argv.includes('--database-update');
+  const task = updateMode ? updateOnly : () => start();
   task().then((result) => { process.stdout.write(`${typeof result === 'string' ? result : 'Dashboard ready'}\n`); }, (error) => {
     process.stderr.write(`${String(error.stack || error)}\n`);
     process.exitCode = 1;
-  });
+  }).finally(() => { if (updateMode) stop(); });
 }
 module.exports = { start, stop, updateOnly, dataRoot, paths, applySchema };

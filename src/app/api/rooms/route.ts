@@ -62,12 +62,14 @@ export const POST = withAdminRateLimit(async function POST(request: NextRequest)
     const rawPlusCode = typeof plus_code === 'string' ? plus_code.trim() : null;
     if (rawPlusCode) {
       const coords = decodePlusCode(rawPlusCode);
-      if (coords) { latitude = coords.lat; longitude = coords.lng; }
+      if (!coords) return badRequest(`"${rawPlusCode}" is not a valid plus code`);
+      latitude = coords.lat;
+      longitude = coords.lng;
     }
 
     const { data, error } = await getSupabaseAdmin()
       .from('rooms')
-      .insert({ room_number, building_name, capacity, room_type, facilities, is_active: true, plus_code: rawPlusCode || null, floor_number, latitude, longitude })
+      .insert({ room_number, building_name, capacity: capacity ?? 40, room_type: room_type ?? (/lab/i.test(String(room_number)) ? 'lab' : 'classroom'), facilities, is_active: true, plus_code: rawPlusCode || null, floor_number, latitude, longitude })
       .select()
       .single();
 
@@ -95,25 +97,35 @@ export const PATCH = withAdminRateLimit(async function PATCH(request: NextReques
 
   try {
     const body = await request.json();
-    const { room_number, ...updates } = body;
+    const { room_number } = body;
 
     const validation = requireField(room_number, 'room_number');
     if (!validation.valid) return badRequest(validation.error!);
 
-    // Auto-decode Plus Code → lat/lng when the update includes a plus_code
-    const rawPlusCode = updates.plus_code !== undefined
-      ? (typeof updates.plus_code === 'string' ? updates.plus_code.trim() : null)
-      : undefined;
-    if (rawPlusCode !== undefined) {
-      updates.plus_code = rawPlusCode || null;
+    // Only editable columns; null clears a field.
+    const updates: Record<string, unknown> = {};
+    if (typeof body.new_room_number === 'string') {
+      const nextNumber = body.new_room_number.trim();
+      if (!nextNumber) return badRequest('Room number is required');
+      if (nextNumber !== room_number) updates.room_number = nextNumber;
+    }
+    for (const key of ['building_name', 'capacity', 'room_type', 'facilities', 'floor_number', 'is_active'] as const) {
+      if (body[key] !== undefined) updates[key] = body[key];
+    }
+
+    // Plus code drives lat/lng: keep them in step, including when it is cleared.
+    if (body.plus_code !== undefined) {
+      const rawPlusCode = typeof body.plus_code === 'string' ? body.plus_code.trim() : '';
       if (rawPlusCode) {
         const coords = decodePlusCode(rawPlusCode);
-        if (coords) {
-          (updates as Record<string, unknown>).latitude = coords.lat;
-          (updates as Record<string, unknown>).longitude = coords.lng;
-        }
+        if (!coords) return badRequest(`"${rawPlusCode}" is not a valid plus code`);
+        Object.assign(updates, { plus_code: rawPlusCode, latitude: coords.lat, longitude: coords.lng });
+      } else {
+        Object.assign(updates, { plus_code: null, latitude: null, longitude: null });
       }
     }
+
+    if (Object.keys(updates).length === 0) return badRequest('Nothing to update');
 
     const { data, error } = await getSupabaseAdmin()
       .from('rooms')
@@ -122,7 +134,13 @@ export const PATCH = withAdminRateLimit(async function PATCH(request: NextReques
       .select()
       .single();
 
-    if (error) throw error;
+    if (error) {
+      if ((error as { code?: string }).code === '23503') {
+        return conflict('This room number is used by routine slots or bookings and cannot be changed.');
+      }
+      if ((error as { code?: string }).code === '23505') return conflict('Room number already exists');
+      throw error;
+    }
     return ok(data);
   } catch (error: unknown) {
     const message = error instanceof Error ? error.message : 'Failed to update room';
@@ -149,7 +167,13 @@ export const DELETE = withAdminRateLimit(async function DELETE(request: NextRequ
       .delete()
       .eq('room_number', room_number);
 
-    if (error) throw error;
+    if (error) {
+      // 23503 = foreign key: routine slots or bookings still use this room.
+      if ((error as { code?: string }).code === '23503') {
+        return conflict(`Room ${room_number} is used by routine slots or bookings. Remove those first.`);
+      }
+      throw error;
+    }
     return noContent();
   } catch (error: unknown) {
     const message = error instanceof Error ? error.message : 'Failed to delete room';

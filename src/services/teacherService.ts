@@ -6,16 +6,17 @@
 // ==========================================
 
 import { apiClient, ServiceResult } from '@/lib/httpClient';
+import { resizeImage } from '@/lib/resizeImage';
 import type { TeacherDesignation, TeacherWithAuth } from '@/types/database';
 
 // ── Input / Response Types ─────────────────────────────
 
 export interface AddTeacherInput {
   full_name: string;
-  email: string;
+  short_code: string;
   phone: string;
   designation: TeacherDesignation;
-  password?: string;
+  photo_url?: string;
 }
 
 export interface AddTeacherResponse extends ServiceResult<TeacherWithAuth> {
@@ -37,6 +38,17 @@ export async function addTeacher(input: AddTeacherInput): Promise<AddTeacherResp
     ...result,
     generatedPassword: result.data?.generatedPassword,
   };
+}
+
+/** Resize a teacher photo to the TV frame (4:5) and upload it; returns the photo URL to save. */
+export async function uploadTeacherPhoto(file: File): Promise<string> {
+  if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) throw new Error('Choose a JPG, PNG or WebP photo.');
+  const form = new FormData();
+  form.set('file', await resizeImage(file, 480, 600, true));
+  const response = await fetch('/api/tv-display/upload', { method: 'POST', body: form });
+  const result = await response.json().catch(() => ({}));
+  if (!response.ok || !result.publicUrl) throw new Error(result.error || 'Photo upload failed');
+  return result.publicUrl;
 }
 
 /** Fetch all teachers with their auth info. */
@@ -89,10 +101,10 @@ export async function setTeacherHead(
   });
 }
 
-/** Update teacher profile fields (name, phone, designation). */
+/** Update teacher profile fields. */
 export async function updateTeacherProfile(
   userId: string,
-  updates: { full_name?: string; phone?: string; designation?: TeacherDesignation }
+  updates: { full_name?: string; short_code?: string; phone?: string; designation?: TeacherDesignation; photo_url?: string }
 ): Promise<ServiceResult<void>> {
   return apiClient.patch(ENDPOINT, { userId, action: 'update_profile', ...updates });
 }

@@ -62,6 +62,20 @@ interface AppStatus {
   mediaCache: MediaCacheStats;
   preventDisplaySleep: boolean;
   launchAtLogin: boolean;
+  /** Per TV: what it is sharing now, and the last sharing problem to show the officer. */
+  screenShares?: Record<string, { name: string | null; status: 'off' | 'starting' | 'live'; error: string | null }>;
+}
+
+interface ShareSource {
+  id: string;
+  name: string;
+  kind: 'window' | 'screen';
+  thumbnail: string | null;
+}
+
+interface ScreenShareInfo {
+  sourceId: string;
+  name: string;
 }
 
 interface ActionResult<T = unknown> {
@@ -88,6 +102,12 @@ interface ElectronAPI {
   saveTvSnapshot: (target: string, snapshot: unknown) => Promise<ActionResult<SnapshotMeta>>;
   syncMediaCache: (urls: string[]) => Promise<ActionResult>;
   resolveMediaUrl: (url: string) => string;
+  listShareSources: () => Promise<{ success: boolean; sources?: ShareSource[]; error?: string }>;
+  startScreenShare: (target: string, sourceId: string) => Promise<ActionResult>;
+  stopScreenShare: (target: string) => Promise<ActionResult>;
+  getScreenShare: (target: string) => Promise<ScreenShareInfo | null>;
+  reportScreenShare: (target: string, sourceId: string, status: 'live' | 'ended' | 'error', message?: string) => Promise<ActionResult>;
+  onScreenShare: (callback: (share: ScreenShareInfo | null) => void) => () => void;
   onDisplaysChanged: (callback: () => void) => void;
   removeDisplaysChanged: (callback: () => void) => void;
 }

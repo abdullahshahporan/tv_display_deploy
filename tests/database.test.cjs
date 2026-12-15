@@ -2,6 +2,41 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const { PGlite } = require('@electric-sql/pglite');
+test('routine schema supports parallel labels and teacherless supervisor meetings', async () => {
+  const db = new PGlite();
+  try {
+    await db.exec(fs.readFileSync('deploy/sql/plain-postgres.sql', 'utf8'));
+    await db.exec(require('../desktop-host/upgrades.cjs')[0].sql);
+    await db.exec(`
+      insert into courses(code,title,credit,course_type) values
+        ('CSE 4102','Parallel Lab',1.5,'Lab'),
+        ('CSE 4112','Second Parallel Lab',1.5,'Lab'),
+        ('CSE 4000','Project Supervision',3,'Project');
+      insert into rooms(room_number,is_active) values ('Lab 1',true),('Lab 2',true);
+      insert into course_offerings(course_id,term,session,is_active)
+        select id,'4-1','2025-2026',true from courses;
+      insert into routine_slots(offering_id,room_number,day_of_week,start_time,end_time,section,class_label,slot_kind)
+        select id,'Lab 1',3,'14:30','17:00','A','A1/A2','class' from course_offerings
+        where course_id=(select id from courses where code='CSE 4102');
+      insert into routine_slots(offering_id,room_number,day_of_week,start_time,end_time,section,class_label,slot_kind)
+        select id,'Lab 2',3,'14:30','17:00','A','A2/A1','class' from course_offerings
+        where course_id=(select id from courses where code='CSE 4112');
+      insert into routine_slots(offering_id,room_number,day_of_week,start_time,end_time,section,slot_kind)
+        select id,null,4,'14:30','17:00','A','supervisor' from course_offerings
+        where course_id=(select id from courses where code='CSE 4000');
+    `);
+    const result = await db.query(`select c.code,s.class_label,s.slot_kind,s.room_number
+      from routine_slots s join course_offerings o on o.id=s.offering_id
+      join courses c on c.id=o.course_id order by c.code`);
+    assert.deepEqual(result.rows.map(row => row.code), ['CSE 4000', 'CSE 4102', 'CSE 4112']);
+    assert.equal(result.rows[0].slot_kind, 'supervisor');
+    assert.equal(result.rows[0].room_number, null);
+    assert.equal(result.rows[1].class_label, 'A1/A2');
+    assert.equal(result.rows[2].class_label, 'A2/A1');
+  } finally {
+    await db.close();
+  }
+});
 test('final SQL enforces grants, row ownership, session revocation and atomic attendance', async () => {
   const db = new PGlite();
   try {

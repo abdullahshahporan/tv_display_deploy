@@ -2,18 +2,15 @@ import React from 'react';
 
 interface SpotlightCardProps extends React.PropsWithChildren {
   className?: string;
+  /** Ignored; kept so older callers still compile. */
   spotlightColor?: string;
 }
 
-const SpotlightCard: React.FC<SpotlightCardProps> = ({
-  children,
-  className = '',
-}) => {
-  return (
-    <div className={`rounded-lg border border-gray-200 bg-white p-6 ${className}`}>
-      {children}
-    </div>
-  );
-};
+/** Legacy name for the standard surface card. New code should use `Card` from ./Display. */
+const SpotlightCard: React.FC<SpotlightCardProps> = ({ children, className = '' }) => (
+  <div className={`rounded-xl border border-line bg-surface p-6 shadow-card ${className}`}>
+    {children}
+  </div>
+);
 
 export default SpotlightCard;

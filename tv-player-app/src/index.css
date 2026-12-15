@@ -350,7 +350,8 @@ body,
 
 .ctrl-page {
   width: 100%;
-  min-height: 100vh;
+  /* Fixed height makes this the scroll container, so the sticky header can stick. */
+  height: 100vh;
   background: linear-gradient(180deg, var(--navy-darkest) 0%, #0a1628 50%, var(--navy-darkest) 100%);
   color: #e0e0e0;
   padding: 0;
@@ -365,7 +366,6 @@ body,
   background: linear-gradient(135deg, var(--navy) 0%, var(--navy-light) 100%);
   border-bottom: none;
   box-shadow: 0 4px 32px rgba(0, 0, 0, 0.5), 0 1px 0 rgba(255, 255, 255, 0.05) inset;
-  position: relative;
 }
 
 .ctrl-header::after {
@@ -771,12 +771,135 @@ body,
   will-change: transform;
 }
 
+/* Scrolling headlines carry content, so they keep moving when Windows animations are off. */
 @media (prefers-reduced-motion: reduce) {
-  *,
+  *:not(.animate-marquee):not(.animate-ticker-scroll),
   *::before,
   *::after {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
   }
+}
+
+/* ── Screen sharing (control panel) ── */
+.ctrl-share-list { display: flex; flex-direction: column; gap: 10px; }
+.ctrl-share-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 14px 18px;
+  border-radius: 12px;
+  background: var(--glass-bg);
+  border: 1px solid var(--glass-border);
+  transition: border-color 0.2s ease, background-color 0.2s ease;
+}
+.ctrl-share-row.is-sharing { border-color: var(--teal); background: var(--glass-bg-hover); }
+.ctrl-share-info { display: flex; flex-direction: column; gap: 3px; min-width: 0; font-size: 0.86rem; }
+.ctrl-share-info strong { color: #fff; font-size: 0.95rem; }
+.ctrl-share-info span { color: rgba(255, 255, 255, 0.6); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ctrl-share-info .ctrl-share-error { color: #ffb74d; white-space: normal; }
+.ctrl-share-actions { display: flex; gap: 8px; flex-shrink: 0; }
+.ctrl-share-actions button,
+.ctrl-segmented button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 9px 16px;
+  border: none;
+  border-radius: 10px;
+  cursor: pointer;
+  font: 600 0.84rem 'Inter', sans-serif;
+  color: #fff;
+  background: linear-gradient(135deg, var(--teal), var(--teal-dark));
+  transition: transform 0.15s ease, opacity 0.15s ease;
+}
+.ctrl-share-actions button:hover:not(:disabled) { transform: translateY(-1px); }
+.ctrl-share-actions button:disabled { opacity: 0.4; cursor: not-allowed; }
+
+.ctrl-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: rgba(2, 6, 14, 0.72);
+  animation: ctrl-fade 0.2s ease both;
+}
+.ctrl-modal {
+  width: min(920px, 100%);
+  max-height: calc(100vh - 48px);
+  display: flex;
+  flex-direction: column;
+  border-radius: 16px;
+  background: #0b1628;
+  border: 1px solid var(--glass-border);
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.5);
+  animation: ctrl-pop 0.25s cubic-bezier(0.2, 0, 0, 1) both;
+}
+.ctrl-modal-head, .ctrl-modal-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 16px 20px 0; }
+.ctrl-modal-head h3 { margin: 0; font-size: 1.05rem; font-weight: 700; color: #fff; }
+.ctrl-modal-hint { padding: 10px 20px 0; font-size: 0.82rem; }
+.ctrl-icon-btn {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+  border: 1px solid var(--glass-border);
+  background: transparent;
+  color: rgba(255, 255, 255, 0.8);
+  cursor: pointer;
+}
+.ctrl-icon-btn:hover { background: var(--glass-bg-hover); }
+.ctrl-segmented { display: inline-flex; gap: 4px; padding: 4px; border-radius: 12px; background: rgba(255, 255, 255, 0.05); }
+.ctrl-segmented button { background: transparent; color: rgba(255, 255, 255, 0.65); }
+.ctrl-segmented button[aria-selected='true'] { background: linear-gradient(135deg, var(--teal), var(--teal-dark)); color: #fff; }
+.ctrl-source-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+  gap: 14px;
+  padding: 16px 20px 20px;
+  overflow-y: auto;
+}
+.ctrl-source {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px;
+  border-radius: 12px;
+  border: 1px solid var(--glass-border);
+  background: var(--glass-bg);
+  color: #fff;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.15s ease, transform 0.15s ease;
+}
+.ctrl-source:hover:not(:disabled) { border-color: var(--teal); transform: translateY(-2px); }
+.ctrl-source:disabled { opacity: 0.5; cursor: wait; }
+.ctrl-source-thumb {
+  display: grid;
+  place-items: center;
+  aspect-ratio: 16 / 9;
+  border-radius: 8px;
+  overflow: hidden;
+  background: rgba(0, 0, 0, 0.4);
+  color: rgba(255, 255, 255, 0.4);
+}
+.ctrl-source-thumb img { width: 100%; height: 100%; object-fit: contain; }
+.ctrl-source-name { font-size: 0.8rem; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.ctrl-share-actions button:focus-visible,
+.ctrl-segmented button:focus-visible,
+.ctrl-icon-btn:focus-visible,
+.ctrl-source:focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
+
+@keyframes ctrl-fade { from { opacity: 0; } to { opacity: 1; } }
+@keyframes ctrl-pop { from { opacity: 0; transform: scale(0.96); } to { opacity: 1; transform: scale(1); } }
+
+@media (prefers-reduced-motion: reduce) {
+  .ctrl-modal-backdrop, .ctrl-modal { animation: none; }
+  .ctrl-source, .ctrl-share-actions button { transition: none; }
 }

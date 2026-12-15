@@ -37,7 +37,11 @@ export function requireFields(fields: Record<string, unknown>): ValidationResult
 
 // ── String Validators ──────────────────────────────────
 
-const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+// Same pattern as the profiles.email CHECK in deploy/sql/plain-postgres.sql,
+// so bad input gets a 400 here instead of a 500 from the database.
+export const EMAIL_REGEX = /^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/;
+/** Teacher photo: an http(s) URL or a path from our own media upload; no quotes, spaces or angle brackets. */
+export const PHOTO_URL_REGEX = /^(https?:\/\/[^\s"'<>]{1,490}|\/storage\/v1\/object\/public\/[^\s"'<>]{1,400})$/;
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export function validateEmail(email: string): ValidationResult {

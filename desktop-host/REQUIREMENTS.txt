@@ -1,0 +1,38 @@
+KUET CSE Interface + TV Player - Windows requirements
+=====================================================
+
+Operating system
+  Windows 10 or Windows 11, 64-bit desktop edition, x64 (Intel/AMD).
+  Windows Server, 32-bit Windows, and ARM PCs are not supported by this build.
+
+Automatic prerequisite setup (both installers)
+  Before installing either app, its installer checks the Windows version and
+  Microsoft Visual C++ x64 runtime (version 14.44.35228 or newer).
+  If the runtime is missing or older, the installer downloads Microsoft's
+  signed x64 redistributable, asks for Windows administrator approval, installs
+  it, checks it again, and only then continues with the app installation.
+  Internet is needed only when this runtime must be downloaded. If its setup
+  fails or administrator approval is declined, app installation stops and the
+  reason is written to %TEMP%\KUET-CSE-Prerequisites.log.
+
+Already included in the app installers
+  Interface: Electron, Node.js, PostgreSQL 17, PostgREST, web dashboard,
+  initial database schema, and later schema upgrade code.
+  TV Player: Electron and the compiled TV display UI.
+  You do not need to install Node.js, PostgreSQL, PostgREST, or Docker yourself.
+
+Using both apps on one PC
+  Install the Interface first and open it once to initialize its local database.
+  Install TV Player on the same PC. Its content comes from the Interface at
+  http://127.0.0.1:3000. For a separate TV screen, set Windows Display Settings
+  to Extend and assign that monitor in TV Player.
+  At Windows sign-in the Interface service starts on port 3000 without opening
+  its dashboard. TV Player starts in the tray, opens mapped TV screens that
+  Windows detects, and waits for disconnected mapped screens. Open either
+  app's visible window from its shortcut or system-tray menu when needed.
+  Local ports 3000, 3001, and 55432 must be available for the Interface.
+
+Existing data
+  Reinstalling or upgrading the app does not require deleting the database.
+  Keep %LOCALAPPDATA%\KUET CSE Interface and follow DATABASE_COMMANDS.txt for
+  database updates and backup details.

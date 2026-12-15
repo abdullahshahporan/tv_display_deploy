@@ -4,6 +4,7 @@
 // DRY: Uses shared query constants & response helpers
 // ==========================================
 
+import { routineConflict, routineCandidateFromRow, validateRoutineTime, validateRoutineDates, type RoutineCandidate } from '@/lib/routineValidation';
 import { badRequest, conflict, guardSupabase, internalError, noContent, notFound, ok } from '@/lib/apiResponse';
 import { buildStudentAudience, createNotification, notifyTeacherScheduleChanged } from '@/lib/notifications';
 import { ROUTINE_SLOT_WITH_DETAILS } from '@/lib/queryConstants';
@@ -149,39 +150,32 @@ function deriveTermFromCode(code: string): string | null {
   return `${digits[0]}-${digits[1]}`;
 }
 
-/** Check for room time conflicts, excluding slots for the same course (combined slots allowed). */
-async function hasRoomConflict(
-  roomNumber: string,
-  dayOfWeek: number,
-  startTime: string,
-  endTime: string,
-  courseId: string | null,
-  excludeSlotId?: string,
-): Promise<boolean> {
+async function findSlotConflict(c: RoutineCandidate): Promise<string | null> {
   let query = supabase
     .from('routine_slots')
-    .select('id, offering_id, course_offerings!inner(course_id)')
-    .eq('room_number', roomNumber)
-    .eq('day_of_week', dayOfWeek)
-    .lt('start_time', endTime)
-    .gt('end_time', startTime);
+    .select('id, room_number, day_of_week, start_time, end_time, section, class_label, valid_from, valid_until, course_offerings(course_id, teacher_user_id, external_teacher_name, term, session)')
+    .eq('day_of_week', c.dayOfWeek)
+    .lt('start_time', c.endTime)
+    .gt('end_time', c.startTime);
+  if (c.excludeSlotId) query = query.neq('id', c.excludeSlotId);
 
-  if (excludeSlotId) query = query.neq('id', excludeSlotId);
+  const { data, error } = await query;
+  if (error) throw error;
 
-  const { data: conflicts } = await query;
-
-  // Filter out same-course conflicts (combined slots are allowed)
-  const realConflicts = (conflicts || []).filter((c: Record<string, unknown>) => {
-    const offering = c.course_offerings as { course_id?: string } | null;
-    return offering?.course_id !== courseId;
-  });
-
-  return realConflicts.length > 0;
+  for (const row of (data ?? []) as Array<Record<string, unknown>>) {
+    const message = routineConflict(c, routineCandidateFromRow(row));
+    if (message) return message;
+  }
+  return null;
 }
 
 // ── GET /api/routine-slots ─────────────────────────────
 
 export async function GET(request: NextRequest) {
+  // Teacher names are not public: TVs read the schedule through /api/tv-display/snapshot instead.
+  const auth = await requireServerSession(request);
+  if (auth.response) return auth.response;
+
   const guard = guardSupabase(isSupabaseConfigured());
   if (guard) return guard;
 
@@ -189,7 +183,8 @@ export async function GET(request: NextRequest) {
     const { searchParams } = new URL(request.url);
     const term = searchParams.get('term');
     const section = searchParams.get('section');
-    const forDate = searchParams.get('date'); // optional: filter slots valid on this date
+    const forDate = searchParams.get('date');
+    if (forDate && validateRoutineDates(forDate, null)) return badRequest('Invalid routine date'); // optional: filter slots valid on this date
 
     // Date-scoped consumers (Schedule and all TV surfaces) share the canonical
     // resolver so CR, teacher, and admin bookings cannot drift between clients.
@@ -198,7 +193,9 @@ export async function GET(request: NextRequest) {
       let slots = resolved.days[forDate].map((slot) => ({
         id: slot.id,
         offering_id: '',
-        room_number: slot.roomNumber,
+        room_number: slot.roomNumber || null,
+        class_label: slot.classLabel || null,
+        slot_kind: slot.slotKind || 'class',
         day_of_week: new Date(`${forDate}T00:00:00Z`).getUTCDay(),
         start_time: slot.startTime,
         end_time: slot.endTime,
@@ -219,20 +216,19 @@ export async function GET(request: NextRequest) {
             credit: 0,
             course_type: slot.bookingType || 'Theory',
           },
-          teachers: {
-            full_name: slot.teacherName || '',
-            teacher_uid: '',
-          },
+          teachers: slot.teacherName ? { full_name: slot.teacherName, teacher_uid: '' } : null,
         },
-        rooms: { room_number: slot.roomNumber, room_type: null },
+        rooms: slot.roomNumber ? { room_number: slot.roomNumber, room_type: null } : null,
       }));
 
       if (section) slots = slots.filter((slot) => slot.section === section);
       if (term) {
         slots = slots.filter(
-          (slot) => deriveTermFromCode(slot.course_offerings.courses.code) === term,
+          (slot) => (slot.course_offerings.term || deriveTermFromCode(slot.course_offerings.courses.code)) === term,
         );
       }
+      const session = searchParams.get('session');
+      if (session) slots = slots.filter(slot => slot.course_offerings.session === session);
       return NextResponse.json(slots);
     }
 
@@ -249,204 +245,14 @@ export async function GET(request: NextRequest) {
 
     let filtered = data || [];
 
-    if (forDate) {
-      const checkDate = new Date(forDate + 'T00:00:00Z');
-      const dow = checkDate.getUTCDay();
-
-      // Keep slots that are valid on this date:
-      // - Permanent slots (no valid_from): match by day_of_week
-      // - Date-scoped slots (valid_from set): match by date range (ignore day_of_week)
-      filtered = filtered.filter((slot: Record<string, unknown>) => {
-        const vFrom = slot.valid_from ? new Date(slot.valid_from + 'T00:00:00Z') : null;
-        const vUntil = slot.valid_until ? new Date(slot.valid_until + 'T00:00:00Z') : null;
-
-        if (!vFrom && !vUntil) {
-          return slot.day_of_week === dow;
-        }
-        return (!vFrom || checkDate >= vFrom) && (!vUntil || checkDate <= vUntil);
-      });
-
-      // Normalize day_of_week for date-scoped slots to match the actual date
-      filtered = filtered.map((slot: Record<string, unknown>) =>
-        slot.valid_from ? { ...slot, day_of_week: dow } : slot
-      );
-
-      // ── Merge approved CR room requests for this date ──
-      // This ensures CR bookings appear on Schedule/TV even if routine_slot sync failed
-      try {
-        const { data: crRequests } = await supabase
-          .from('cr_room_requests')
-          .select(`
-            id, course_code, room_number, day_of_week,
-            start_time, end_time, term, session, section, request_date,
-            teachers!cr_room_requests_teacher_user_id_fkey(full_name, teacher_uid)
-          `)
-          .eq('request_date', forDate)
-          .eq('status', 'approved')
-          .not('room_number', 'is', null);
-
-        if (crRequests && crRequests.length > 0) {
-          const codes = [...new Set(crRequests.map((r: Record<string, unknown>) => r.course_code as string))];
-          const { data: courseRows } = await supabase
-            .from('courses')
-            .select('code, title, credit, course_type')
-            .in('code', codes);
-          const courseMap = new Map((courseRows || []).map((c: Record<string, unknown>) => [c.code, c]));
-
-          for (const cr of crRequests) {
-            // Skip if already represented by a synced routine_slot
-            const alreadySynced = filtered.some((s: Record<string, unknown>) =>
-              s.room_number === cr.room_number &&
-              s.start_time === cr.start_time &&
-              s.end_time === cr.end_time &&
-              s.valid_from != null
-            );
-            if (alreadySynced) continue;
-
-            const course = courseMap.get(cr.course_code as string) as Record<string, unknown> | undefined;
-            const teachers = cr.teachers as unknown as { full_name: string; teacher_uid: string };
-            filtered.push({
-              id: `cr-${cr.id}`,
-              offering_id: '',
-              room_number: cr.room_number,
-              day_of_week: dow,
-              start_time: cr.start_time,
-              end_time: cr.end_time,
-              section: cr.section || null,
-              valid_from: cr.request_date,
-              valid_until: cr.request_date,
-              created_at: cr.request_date,
-              rrule: null,
-              course_offerings: {
-                id: '',
-                term: cr.term,
-                session: cr.session,
-                batch: null,
-                courses: course
-                  ? { code: course.code, title: course.title, credit: course.credit, course_type: course.course_type }
-                  : { code: cr.course_code, title: cr.course_code, credit: 0, course_type: 'Theory' },
-                teachers,
-              },
-              rooms: { room_type: null, room_number: cr.room_number },
-            });
-          }
-        }
-      } catch (mergeErr) {
-        console.error('Merge CR bookings into schedule failed:', mergeErr);
-      }
-
-      // ── Merge approved teacher room booking requests for this date ──
-      try {
-        const { data: teacherBookings } = await supabase
-          .from('room_booking_requests')
-          .select(`
-            id, offering_id, room_number, day_of_week,
-            start_time, end_time, section, booking_date,
-            course_offerings!rbr_offering_fkey(
-              id, term, session, batch,
-              courses(code, title, credit, course_type),
-              teachers!course_offerings_teacher_user_id_fkey(full_name, teacher_uid)
-            ),
-            rooms!rbr_room_fkey(room_type, room_number)
-          `)
-          .eq('booking_date', forDate)
-          .eq('status', 'approved');
-
-        if (teacherBookings && teacherBookings.length > 0) {
-          for (const tb of teacherBookings) {
-            const alreadySynced = filtered.some((s: Record<string, unknown>) =>
-              s.room_number === tb.room_number &&
-              s.start_time === tb.start_time &&
-              s.end_time === tb.end_time &&
-              s.valid_from != null
-            );
-            if (alreadySynced) continue;
-
-            if (tb.course_offerings) {
-              filtered.push({
-                id: `tb-${tb.id}`,
-                offering_id: tb.offering_id,
-                room_number: tb.room_number,
-                day_of_week: dow,
-                start_time: tb.start_time,
-                end_time: tb.end_time,
-                section: tb.section || null,
-                valid_from: tb.booking_date,
-                valid_until: tb.booking_date,
-                created_at: tb.booking_date,
-                rrule: null,
-                course_offerings: tb.course_offerings,
-                rooms: tb.rooms || { room_type: null, room_number: tb.room_number },
-              });
-            }
-          }
-        }
-      } catch (mergeErr) {
-        console.error('Merge teacher bookings into schedule failed:', mergeErr);
-      }
-
-      // ── Merge admin direct bookings (admin_direct_bookings table) ──
-      try {
-        const { data: adminBookings } = await supabase
-          .from('admin_direct_bookings')
-          .select('id, room_number, day_of_week, start_time, end_time, label, booking_type, booking_date')
-          .eq('booking_date', forDate)
-          .eq('status', 'approved');
-
-        if (adminBookings && adminBookings.length > 0) {
-          for (const ab of adminBookings) {
-            // Skip if already covered by another synced slot
-            const alreadySynced = filtered.some((s: Record<string, unknown>) =>
-              s.room_number === ab.room_number &&
-              s.start_time === ab.start_time &&
-              s.end_time === ab.end_time &&
-              s.valid_from != null
-            );
-            if (alreadySynced) continue;
-
-            filtered.push({
-              id: `ab-${ab.id}`,
-              offering_id: '',
-              room_number: ab.room_number,
-              day_of_week: dow,
-              start_time: ab.start_time,
-              end_time: ab.end_time,
-              section: null,
-              valid_from: ab.booking_date,
-              valid_until: ab.booking_date,
-              created_at: ab.booking_date,
-              rrule: null,
-              booking_type: ab.booking_type,
-              course_offerings: {
-                id: '',
-                term: '',
-                session: '',
-                batch: null,
-                courses: {
-                  code: ab.label || 'Reserved',
-                  title: ab.label || 'Admin Booking',
-                  credit: 0,
-                  course_type: 'Reserved',
-                },
-                teachers: null,
-              },
-              rooms: { room_type: null, room_number: ab.room_number },
-            });
-          }
-        }
-      } catch (mergeErr) {
-        console.error('Merge admin direct bookings into schedule failed:', mergeErr);
-      }
-    } else {
-      // No date given: return only permanent slots (exclude date-scoped bookings)
-      filtered = filtered.filter((slot: Record<string, unknown>) => !slot.valid_from);
-    }
+    // Dated requests have already returned through the canonical TV resolver.
+    filtered = filtered.filter((slot: Record<string, unknown>) => !slot.valid_from);
 
     if (term) {
       filtered = filtered.filter((slot: Record<string, unknown>) => {
         const offerings = slot.course_offerings as { courses?: { code?: string } } | null;
         const code = offerings?.courses?.code || '';
-        return deriveTermFromCode(code) === term;
+        return ((slot.course_offerings as { term?: string } | null)?.term || deriveTermFromCode(code)) === term;
       });
     }
 
@@ -484,42 +290,78 @@ export async function POST(request: NextRequest) {
 
   try {
     const body = await request.json();
-    const { offering_id, room_number, day_of_week, start_time, end_time, section, valid_from, valid_until } = body;
+    const { room_number, day_of_week, start_time, end_time, section, valid_from, valid_until } = body;
+    if (body.slot_kind && !['class', 'supervisor'].includes(body.slot_kind)) return badRequest('Invalid slot type');
+    const slotKind = body.slot_kind === 'supervisor' ? 'supervisor' : 'class';
+    const classLabel = String(body.class_label || '').trim() || null;
 
-    const fieldCheck = requireFields({ offering_id, room_number, day_of_week, start_time, end_time });
+    const fieldCheck = requireFields({ day_of_week, start_time, end_time,
+      ...(slotKind === 'class' ? { offering_id: body.offering_id || body.offering_ids?.length, room_number } : { course_id: body.course_id, term: body.term, session: body.session }) });
     if (!fieldCheck.valid) return badRequest(fieldCheck.error!);
+    if (slotKind === 'supervisor' && (room_number || body.offering_id)) return badRequest('Supervisor meeting must not have a room or assigned teacher');
+    const shapeError = validateRoutineTime(day_of_week, start_time, end_time);
+    if (shapeError) return badRequest(shapeError);
+    const dateError = validateRoutineDates(body.valid_from, body.valid_until);
+    if (dateError) return badRequest(dateError);
 
-    // Get the course_id for conflict check
-    const { data: incomingOffering } = await supabase
-      .from('course_offerings')
-      .select('course_id')
-      .eq('id', offering_id)
-      .single();
-
-    const courseId = incomingOffering?.course_id ?? null;
-
-    if (await hasRoomConflict(room_number, day_of_week, start_time, end_time, courseId)) {
-      return conflict('Room is already booked for this time slot');
+    let offeringId = body.offering_id as string;
+    if (slotKind === 'supervisor') {
+      const { data: course, error: courseError } = await supabase.from('courses').select('id').eq('id', body.course_id).maybeSingle();
+      if (courseError) throw courseError;
+      if (!course) return badRequest('Course not found');
+      const { data: existingOffering, error: offeringError } = await supabase.from('course_offerings')
+        .select('id').eq('course_id', body.course_id).eq('term', body.term).eq('session', body.session)
+        .is('teacher_user_id', null).is('external_teacher_name', null).maybeSingle();
+      if (offeringError) throw offeringError;
+      if (existingOffering) offeringId = existingOffering.id;
+      else {
+        const { data: newOffering, error: createError } = await supabase.from('course_offerings')
+          .insert({ course_id: body.course_id, teacher_user_id: null, external_teacher_name: null,
+            term: body.term, session: body.session, is_active: true }).select('id').single();
+        if (createError) throw createError;
+        offeringId = newOffering.id;
+      }
     }
-
-    const { data, error } = await supabase
-      .from('routine_slots')
-      .insert({
-        offering_id, room_number, day_of_week, start_time, end_time, section,
-        valid_from: valid_from || null,
-        valid_until: valid_until || null,
-      })
-      .select(ROUTINE_SLOT_WITH_DETAILS)
-      .single();
-
+    const ids = slotKind === 'supervisor' ? [offeringId] : body.offering_ids || [offeringId];
+    if (!Array.isArray(ids) || ids.length < 1 || ids.length > 8 || ids.some(id => typeof id !== 'string') || new Set(ids).size !== ids.length) return badRequest('Choose valid, distinct teacher assignments');
+    const { data: offerings, error: offeringError } = await supabase.from('course_offerings')
+      .select('id, course_id, teacher_user_id, external_teacher_name, term, session, is_active').in('id', ids);
+    if (offeringError) throw offeringError;
+    if (!offerings || offerings.length !== ids.length) return badRequest('Course assignment not found');
+    if (offerings.some(o => !o.is_active || (slotKind === 'class' && !o.teacher_user_id && !o.external_teacher_name))) return badRequest('Choose active teacher assignments');
+    if (offerings.some(o => o.course_id !== offerings[0].course_id || o.term !== offerings[0].term || o.session !== offerings[0].session)) return badRequest('Combined teachers must belong to the same course, term and session');
+    for (const offering of offerings) {
+      const conflictMessage = await findSlotConflict({
+        roomNumber: slotKind === 'supervisor' ? null : room_number, dayOfWeek: day_of_week,
+        startTime: start_time, endTime: end_time, courseId: offering.course_id,
+        teacherUserId: offering.teacher_user_id, teacherCode: offering.external_teacher_name,
+        term: offering.term, session: offering.session, classLabel, section: section || null,
+        validFrom: valid_from || null, validUntil: valid_until || null,
+      });
+      if (conflictMessage) return conflict(conflictMessage);
+    }
+    if (slotKind === 'supervisor') {
+      const { data: existing, error: duplicateError } = await supabase.from('routine_slots').select('id')
+        .eq('offering_id', offeringId).eq('day_of_week', day_of_week).eq('start_time', start_time)
+        .eq('end_time', end_time).eq('section', section).limit(1);
+      if (duplicateError) throw duplicateError;
+      if (existing?.length) return conflict('This supervisor meeting is already in the routine');
+    }
+    const { data: rows, error } = await supabase.from('routine_slots').insert(ids.map(id => ({
+      offering_id: id, room_number: slotKind === 'supervisor' ? null : room_number,
+      class_label: classLabel, slot_kind: slotKind, day_of_week, start_time, end_time, section,
+      valid_from: valid_from || null, valid_until: valid_until || null,
+    }))).select(ROUTINE_SLOT_WITH_DETAILS);
+    const data = rows?.[0];
     if (error) throw error;
+    if (!data) throw new Error('No routine slot was saved');
     const scheduleType = data.valid_from ? 'makeup_class' : 'new_schedule';
-    await Promise.all([
+    await Promise.allSettled([
       sendStudentScheduleNotification(
         data.valid_from ? 'makeup_class' : 'class_rescheduled',
         data as unknown as Record<string, unknown>,
       ),
-      sendTeacherScheduleNotification(scheduleType, data as unknown as Record<string, unknown>),
+      ...(rows || []).map(row => sendTeacherScheduleNotification(scheduleType, row as unknown as Record<string, unknown>)),
     ]);
     return ok(data);
   } catch (error: unknown) {
@@ -539,10 +381,17 @@ export async function PATCH(request: NextRequest) {
 
   try {
     const body = await request.json();
-    const { id, ...updates } = body;
+    const { id } = body;
 
     const idCheck = requireField(id, 'id');
     if (!idCheck.valid) return badRequest(idCheck.error!);
+
+    // Only schedule fields are editable; offering changes go through delete + add.
+    const updates: Record<string, unknown> = {};
+    for (const key of ['room_number', 'day_of_week', 'start_time', 'end_time', 'section', 'valid_from', 'valid_until', 'class_label'] as const) {
+      if (body[key] !== undefined) updates[key] = body[key] === '' ? null : body[key];
+    }
+    if (Object.keys(updates).length === 0) return badRequest('Nothing to update');
 
     const { data: existingSlot } = await supabase
       .from('routine_slots')
@@ -552,28 +401,37 @@ export async function PATCH(request: NextRequest) {
 
     if (!existingSlot) return notFound('Slot not found');
 
-    // If changing room/time, check for conflicts
-    if (updates.room_number || updates.start_time || updates.end_time || updates.day_of_week !== undefined) {
-      const { data: existing } = await supabase.from('routine_slots').select('*').eq('id', id).single();
-      if (!existing) return notFound('Slot not found');
+    const { data: existing } = await supabase
+      .from('routine_slots')
+      .select('*, course_offerings(course_id, teacher_user_id, external_teacher_name, term, session)')
+      .eq('id', id)
+      .single();
+    if (!existing) return notFound('Slot not found');
 
-      const room = updates.room_number || existing.room_number;
-      const day = updates.day_of_week ?? existing.day_of_week;
-      const start = updates.start_time || existing.start_time;
-      const end = updates.end_time || existing.end_time;
+    const merged = { ...existing, ...updates } as Record<string, unknown>;
+    const shapeError = validateRoutineTime(merged.day_of_week, merged.start_time, merged.end_time);
+    if (shapeError) return badRequest(shapeError);
+    const dateError = validateRoutineDates(merged.valid_from, merged.valid_until);
+    if (dateError) return badRequest(dateError);
+    if (merged.slot_kind === 'supervisor' && merged.room_number) return badRequest('Supervisor meetings do not have an assigned room');
+    if (merged.slot_kind !== 'supervisor' && !merged.room_number) return badRequest('A class needs a room');
 
-      // Simple conflict check (no same-course exemption for patch)
-      const { data: conflicts } = await supabase
-        .from('routine_slots')
-        .select('id')
-        .eq('room_number', room)
-        .eq('day_of_week', day)
-        .lt('start_time', end)
-        .gt('end_time', start)
-        .neq('id', id);
 
-      if (conflicts && conflicts.length > 0) return conflict('Room conflict at this time');
-    }
+    const offering = existing.course_offerings as { course_id?: string; teacher_user_id?: string | null; external_teacher_name?: string | null; term?: string; session?: string } | null;
+    const conflictMessage = await findSlotConflict({
+      roomNumber: (merged.room_number as string | null) ?? null,
+      dayOfWeek: merged.day_of_week as number,
+      startTime: merged.start_time as string,
+      endTime: merged.end_time as string,
+      courseId: offering?.course_id ?? null,
+      teacherUserId: offering?.teacher_user_id ?? null,
+      teacherCode: offering?.external_teacher_name, term: offering?.term, session: offering?.session, classLabel: merged.class_label as string | null,
+      section: (merged.section as string | null) ?? null,
+      validFrom: (merged.valid_from as string | null) ?? null,
+      validUntil: (merged.valid_until as string | null) ?? null,
+      excludeSlotId: id,
+    });
+    if (conflictMessage) return conflict(conflictMessage);
 
     const { data, error } = await supabase
       .from('routine_slots')
@@ -595,7 +453,7 @@ export async function PATCH(request: NextRequest) {
     ].some((key) => (existingSlot as Record<string, unknown>)[key] !== (data as Record<string, unknown>)[key]);
 
     if (changedSchedule) {
-      await Promise.all([
+      await Promise.allSettled([
         sendStudentScheduleNotification('class_rescheduled', data as unknown as Record<string, unknown>),
         sendTeacherScheduleNotification('class_rescheduled', data as unknown as Record<string, unknown>),
       ]);
@@ -633,7 +491,7 @@ export async function DELETE(request: NextRequest) {
     const { error } = await supabase.from('routine_slots').delete().eq('id', id);
     if (error) throw error;
 
-    await Promise.all([
+    await Promise.allSettled([
       sendStudentScheduleNotification('class_cancelled', existingSlot as unknown as Record<string, unknown>),
       sendTeacherScheduleNotification('class_cancelled', existingSlot as unknown as Record<string, unknown>),
     ]);

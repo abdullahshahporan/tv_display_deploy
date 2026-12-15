@@ -1,12 +1,14 @@
-import type { RoutineDisplaySlot } from '../../shared/tv-display/domain';
+import { getDateKeyWeekday, type RoutineDisplaySlot } from '../../shared/tv-display/domain';
 import type { DBRoutineSlotWithDetails } from '@/types/database';
 
 export function routineDisplaySlotToDb(slot: RoutineDisplaySlot): DBRoutineSlotWithDetails {
   return {
     id: slot.id,
     offering_id: '',
-    room_number: slot.roomNumber,
-    day_of_week: 0,
+    room_number: slot.roomNumber || null,
+    class_label: slot.classLabel || null,
+    slot_kind: slot.slotKind || 'class',
+    day_of_week: getDateKeyWeekday(slot.date),
     start_time: slot.startTime,
     end_time: slot.endTime,
     section: slot.section,
@@ -24,8 +26,8 @@ export function routineDisplaySlotToDb(slot: RoutineDisplaySlot): DBRoutineSlotW
         credit: 0,
         course_type: slot.bookingType || 'Theory',
       },
-      teachers: { full_name: slot.teacherName || '', teacher_uid: '' },
+      teachers: slot.teacherName ? { full_name: slot.teacherName, teacher_uid: '' } : null,
     },
-    rooms: { room_number: slot.roomNumber, room_type: null },
+    rooms: slot.slotKind === 'supervisor' ? null : { room_number: slot.roomNumber, room_type: null },
   };
 }

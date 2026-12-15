@@ -21,6 +21,8 @@ export default defineConfig({
     alias: {
       '@': path.resolve(__dirname, 'src'),
     },
+    // ../shared components import react; one copy only, or hooks crash ("reading 'useState'").
+    dedupe: ['react', 'react-dom'],
   },
   server: {
     host: '127.0.0.1',

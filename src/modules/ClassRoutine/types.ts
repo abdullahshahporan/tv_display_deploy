@@ -10,6 +10,10 @@ import { DBRoutineSlotWithDetails } from '@/lib/supabase';
 export interface TeacherInfo {
   full_name: string;
   teacher_uid: string;
+  designation?: string | null;
+  /** Home department of a visiting teacher, e.g. ECE (printed after the name). */
+  department?: string | null;
+  visiting?: boolean;
 }
 
 /**
@@ -30,6 +34,8 @@ export interface DisplaySlot {
   end_time: string;
   /** Section */
   section: string;
+  class_label: string;
+  slot_kind: 'class' | 'supervisor';
   /** Room info */
   room_number: string;
   room_type: string | null;
@@ -64,6 +70,8 @@ export interface ParsedRoutineSlot {
   course_code: string;
   course_title: string;
   course_type: string;
+  class_label?: string;
+  slot_kind?: 'class' | 'supervisor';
   teacher_name: string;
   room_number: string;
   section: string;
@@ -76,6 +84,7 @@ export interface ParsedRoutineSlot {
  */
 export interface BulkImportResult {
   inserted: number;
+  updated?: number;
   skipped: number;
   errors: string[];
   created_courses: string[];

@@ -37,6 +37,7 @@ export interface Teacher {
   is_on_leave: boolean;
   leave_reason: string | null;
   is_head?: boolean;
+  photo_url?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -146,7 +147,9 @@ export interface DBRoom {
 export interface DBRoutineSlot {
   id: string;
   offering_id: string;
-  room_number: string;
+  room_number: string | null;
+  class_label: string | null;
+  slot_kind: 'class' | 'supervisor';
   day_of_week: number;
   start_time: string;
   end_time: string;
@@ -162,10 +165,13 @@ export interface DBRoutineSlotWithDetails extends DBRoutineSlot {
     term: string;
     session: string;
     batch: string | null;
+    external_teacher_name?: string | null;
+    external_teacher_full_name?: string | null;
+    external_teacher_department?: string | null;
     courses: { code: string; title: string; credit: number; course_type: string };
-    teachers: { full_name: string; teacher_uid: string };
+    teachers: { full_name: string; teacher_uid: string; designation?: string | null } | null;
   };
-  rooms: { room_number: string; room_type: string | null };
+  rooms: { room_number: string; room_type: string | null } | null;
 }
 
 // ── Term Upgrade Request ───────────────────────────────

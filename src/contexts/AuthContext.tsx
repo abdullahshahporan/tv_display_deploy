@@ -161,6 +161,36 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     };
   }, []);
 
+  // Keep the signed session alive while the dashboard is open (the server re-issues
+  // the cookie on each check). A real 401 signs out; network errors are ignored so a
+  // backend restart does not log anyone out.
+  const signedIn = !!user;
+  useEffect(() => {
+    if (!signedIn) return;
+    let lastCheck = Date.now();
+    const check = async () => {
+      lastCheck = Date.now();
+      try {
+        const response = await fetch('/api/auth/session', { method: 'POST', credentials: 'same-origin', cache: 'no-store' });
+        if (response.status === 401) {
+          clearPersistedUser();
+          setUser(null);
+        }
+      } catch {
+        // offline or restarting: try again on the next tick
+      }
+    };
+    const timer = window.setInterval(check, 30 * 60_000);
+    const onFocus = () => {
+      if (Date.now() - lastCheck > 15 * 60_000) void check();
+    };
+    window.addEventListener('focus', onFocus);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('focus', onFocus);
+    };
+  }, [signedIn]);
+
   const login = useCallback(async (email: string, password: string): Promise<LoginResult> => {
     setIsLoading(true);
 

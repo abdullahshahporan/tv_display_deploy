@@ -64,7 +64,7 @@ describe('TV setting and boundary validation', () => {
     const merged = mergeTvSnapshots(base, patch);
     expect(isTvSnapshotV2(merged)).toBe(true);
     expect(merged.content?.events).toEqual([{ id: 'event-1' }]);
-    expect(merged.content?.settings).toEqual({ department: 'CSE', headline: 'Updates' });
+    expect(merged.content?.settings).toEqual({ headline: 'Updates' });
     expect(merged.revisions).toEqual({ events: 'one', settings: 'two' });
     expect(merged.errors).toBeUndefined();
   });

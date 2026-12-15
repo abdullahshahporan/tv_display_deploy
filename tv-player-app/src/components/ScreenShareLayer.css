@@ -1,0 +1,30 @@
+:root {
+  --tv-share-bg: #000000;
+  --tv-share-ease: cubic-bezier(0.2, 0, 0, 1);
+}
+
+/* Above the TV display, below the startup curtain (z-index 9999). */
+.tv-share {
+  position: fixed;
+  inset: 0;
+  z-index: 9000;
+  background: var(--tv-share-bg);
+  cursor: none;
+  animation: tv-share-in 350ms var(--tv-share-ease) both;
+}
+
+.tv-share video {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+}
+
+@keyframes tv-share-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tv-share { animation: none; }
+}

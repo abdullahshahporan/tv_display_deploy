@@ -11,7 +11,9 @@ export function adminRouteAllowed(path: string, method: string, menus: string[])
     courses: method === 'GET' ? ['course-info', 'course-allocation', 'class-routine'] : ['course-info'],
     'course-offerings': method === 'GET' ? ['course-allocation', 'class-routine'] : ['course-allocation'],
     rooms: method === 'GET' ? ['room-info', 'class-routine'] : ['room-info'], 'geo-room-locations': ['room-info'],
-    'routine-generator': ['class-routine'], 'routine-slots': ['class-routine'], upload: ['class-routine'],
+    'routine-generator': ['class-routine'], 'routine-slots': ['class-routine'],
+    // Every CSV/DOCX import modal parses through /api/upload.
+    upload: ['class-routine', 'faculty-info', 'course-info', 'course-allocation', 'room-info', 'add-student'],
     'optional-course-assignments': ['optional-courses'], 'term-upgrades': ['term-upgrade'],
     'cr-room-requests': ['schedule'], schedule: ['schedule'],
     'cms-data': path.startsWith('/api/cms-data/cms_tv_') ? ['tv-display'] : ['website-cms'],

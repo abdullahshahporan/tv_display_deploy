@@ -161,6 +161,7 @@ export interface CmsTvDevice {
   location: string | null;
   is_active: boolean;
   show_room_schedule: boolean;
+  show_faculty_info?: boolean;
   created_at: string;
   updated_at: string;
 }
@@ -201,6 +202,8 @@ export interface CmsTvSetting {
 }
 
 export interface CmsTvEvent {
+  media_fit?: 'contain' | 'cover' | 'fill';
+  media_scale?: number;
   id: string;
   title: string;
   subtitle: string | null;

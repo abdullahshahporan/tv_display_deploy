@@ -6,6 +6,5 @@ export { default as AddRoutineSlot } from './AddRoutineSlot';
 // RoutineUpload replaced by shared FileUploadModal + createRoutineUploadConfig
 export * from './constants';
 export * from './helpers';
-export * from './routineParser';
 export * from './types';
 

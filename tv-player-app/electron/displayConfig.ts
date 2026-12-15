@@ -61,6 +61,17 @@ export class DisplayConfigManager {
     return config;
   }
 
+  /** Enable unattended startup once for existing installs, then respect later user changes. */
+  enableLoginAtStartupOnce(): DisplayConfigV2 {
+    const marker = path.join(app.getPath('userData'), 'auto-start-configured-v1');
+    const current = this.load();
+    if (fs.existsSync(marker)) return current;
+    const next = current.launchAtLogin ? current : this.save({ ...current, launchAtLogin: true });
+    fs.mkdirSync(path.dirname(marker), { recursive: true });
+    fs.writeFileSync(marker, 'Windows sign-in startup configured\n', { flag: 'wx' });
+    return next;
+  }
+
   getConfigPath(): string {
     return this.configPath;
   }

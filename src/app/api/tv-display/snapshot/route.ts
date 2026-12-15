@@ -7,12 +7,15 @@ import {
   getZonedDateKey,
   isSafeTvTarget,
   parseSnapshotSections,
+  sortByPriority,
   type TvSnapshotSection,
   type TvSnapshotV2,
 } from '../../../../../shared/tv-display/domain';
 import { cmsSupabase } from '@/services/cmsService';
 import { getCmsAdminClient } from '@/lib/cmsAdmin';
 import { resolveTvScheduleRange } from '@/services/tvScheduleResolver';
+import { supabase } from '@/lib/supabaseServer';
+import { toFacultyMembers, type FacultyRow } from '@/lib/tvFaculty';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -43,6 +46,8 @@ function responseHeaders(etag: string): HeadersInit {
     'Cache-Control': 'private, no-cache, must-revalidate',
     'Content-Type': 'application/json; charset=utf-8',
     'Access-Control-Allow-Origin': '*',
+    // The TV Player is cross-origin; it must read ETag to send If-None-Match.
+    'Access-Control-Expose-Headers': 'ETag',
   };
 }
 
@@ -86,11 +91,10 @@ export async function GET(request: NextRequest) {
         .select('*')
         .eq('is_active', true)
         .in('target', target === 'all' ? ['all'] : [target, 'all'])
-        .order('priority', { ascending: false })
         .order('created_at', { ascending: false });
       const { data, error } = await query;
       if (error) throw error;
-      content.announcements = data ?? [];
+      content.announcements = sortByPriority(data ?? []);
       snapshot.revisions.announcements = revision(content.announcements);
     })().catch((error) => { errors.announcements = errorMessage(error); }));
   }
@@ -143,7 +147,7 @@ export async function GET(request: NextRequest) {
         if (!cms) throw new Error('TV device service is not configured.');
         const { data, error } = await cms.client
           .from('cms_tv_devices')
-          .select('name,label,location,show_room_schedule')
+          .select('name,label,location,show_room_schedule,show_faculty_info')
           .eq('name', target)
           .eq('is_active', true)
           .maybeSingle();
@@ -154,11 +158,27 @@ export async function GET(request: NextRequest) {
               label: data.label ? String(data.label) : null,
               location: data.location ? String(data.location) : null,
               showRoomSchedule: data.show_room_schedule !== false,
+              showFacultyInfo: data.show_faculty_info === true,
             }
           : null;
       }
       snapshot.revisions.device = revision(snapshot.device);
     })().catch((error) => { errors.device = errorMessage(error); }));
+  }
+
+  if (sections.has('faculty')) {
+    tasks.push((async () => {
+      const { data, error } = await supabase
+        .from('teachers')
+        .select('user_id,full_name,designation,photo_url,is_head,profile:profiles(is_active,role)')
+        // NULL department counts as CSE, as on the Teacher Info page (neq alone would drop NULL rows).
+        .or('department.is.null,department.neq.External')
+        .eq('is_on_leave', false);
+      if (error) throw error;
+      const origin = (process.env.NEXT_PUBLIC_APP_URL || request.nextUrl.origin).replace(/\/+$/, '');
+      content.faculty = toFacultyMembers((data ?? []) as unknown as FacultyRow[], origin);
+      snapshot.revisions.faculty = revision(content.faculty);
+    })().catch((error) => { errors.faculty = errorMessage(error); }));
   }
 
   if (sections.has('schedule')) {

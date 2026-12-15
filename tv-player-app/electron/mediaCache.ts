@@ -16,7 +16,8 @@ const ALLOWED_MIME = /^image\/(avif|gif|jpeg|png|svg\+xml|webp)$/i;
 
 function isAllowedUrl(value: string): boolean {
   try {
-    return new URL(value).protocol === 'https:';
+    const url = new URL(value);
+    return url.protocol === 'https:' || (url.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname));
   } catch {
     return false;
   }
@@ -30,6 +31,7 @@ export class MediaCache {
   private readonly directory: string;
   private readonly quotaBytes: number;
   private retainedHashes = new Set<string>();
+  private downloads = new Map<string, Promise<Response>>();
 
   constructor(quotaBytes = DEFAULT_QUOTA_BYTES) {
     this.directory = path.join(app.getPath('userData'), 'media-cache');
@@ -77,6 +79,15 @@ export class MediaCache {
   }
 
   private async fetchAndCache(url: string): Promise<Response> {
+    let pending = this.downloads.get(url);
+    if (!pending) {
+      pending = this.download(url).finally(() => this.downloads.delete(url));
+      this.downloads.set(url, pending);
+    }
+    return (await pending).clone();
+  }
+
+  private async download(url: string): Promise<Response> {
     const response = await net.fetch(url, { bypassCustomProtocolHandlers: true });
     if (!response.ok) throw new Error(`Media request failed (${response.status}).`);
     const mimeType = response.headers.get('content-type')?.split(';')[0].trim() ?? '';

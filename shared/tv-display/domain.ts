@@ -7,7 +7,8 @@ export type TvSnapshotSection =
   | 'events'
   | 'settings'
   | 'device'
-  | 'schedule';
+  | 'schedule'
+  | 'faculty';
 
 export const TV_SNAPSHOT_SECTIONS: readonly TvSnapshotSection[] = [
   'announcements',
@@ -16,6 +17,7 @@ export const TV_SNAPSHOT_SECTIONS: readonly TvSnapshotSection[] = [
   'settings',
   'device',
   'schedule',
+  'faculty',
 ] as const;
 
 export type RoutineDisplaySource =
@@ -38,6 +40,8 @@ export interface RoutineDisplaySlot {
   term: string | null;
   session: string | null;
   bookingType: string | null;
+  classLabel?: string | null;
+  slotKind?: 'class' | 'supervisor';
 }
 
 export interface TvSnapshotDevice {
@@ -45,6 +49,16 @@ export interface TvSnapshotDevice {
   label: string | null;
   location: string | null;
   showRoomSchedule: boolean;
+  showFacultyInfo?: boolean;
+}
+
+/** One teacher on the TV Faculty Info panel; designation is already a display label. */
+export interface TvFacultyMember {
+  id: string;
+  name: string;
+  designation: string;
+  photoUrl: string | null;
+  isHead: boolean;
 }
 
 export interface TvSnapshotSchedule {
@@ -58,6 +72,7 @@ export interface TvSnapshotContent {
   ticker?: unknown[];
   events?: unknown[];
   settings?: Record<string, string>;
+  faculty?: TvFacultyMember[];
 }
 
 export interface TvSnapshotV2 {
@@ -164,6 +179,17 @@ export function clampSetting(
   return Math.min(max, Math.max(min, parsed));
 }
 
+const PRIORITY_RANK: Record<string, number> = { high: 0, medium: 1, low: 2 };
+
+/**
+ * High → medium → low, keeping the incoming (newest-first) order inside each rank.
+ * `priority` is a text column, so SQL ORDER BY would give medium, low, high.
+ */
+export function sortByPriority<T>(items: readonly T[]): T[] {
+  const rank = (item: T) => PRIORITY_RANK[String((item as { priority?: unknown }).priority ?? '').toLowerCase()] ?? 1;
+  return [...items].sort((a, b) => rank(a) - rank(b));
+}
+
 export function isSafeTvTarget(value: string): boolean {
   return value === 'all' || /^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/.test(value);
 }
@@ -210,10 +236,8 @@ export function mergeTvSnapshots(
     content: {
       ...current.content,
       ...patch.content,
-      settings: {
-        ...(current.content?.settings ?? {}),
-        ...(patch.content?.settings ?? {}),
-      },
+      // A settings section is a complete snapshot: removed overrides must disappear.
+      settings: patch.content?.settings ?? current.content?.settings,
     },
     device: patch.device === undefined ? current.device : patch.device,
     schedule: patch.schedule ?? current.schedule,

@@ -4,6 +4,8 @@
 // Uses the CMS Supabase client (separate from academic DB)
 // ==========================================
 
+import { TV_DEFAULT_LAYOUT, resolveTvLayout } from '../../shared/tv-display/layout';
+import { layoutOverrideKeys } from '../../shared/tv-display/media';
 import { cmsSupabase } from '@/services/cmsService';
 import type {
   CmsTvAnnouncement,
@@ -17,12 +19,13 @@ import type {
 import {
   clampSetting,
   isTvSnapshotV2,
+  sortByPriority,
   type TvSnapshotSection,
   type TvSnapshotV2,
 } from '../../shared/tv-display/domain';
 
 const TV_DEVICE_PUBLIC_COLUMNS =
-  'id,name,label,location,is_active,show_room_schedule,created_at,updated_at';
+  'id,name,label,location,is_active,show_room_schedule,show_faculty_info,created_at,updated_at';
 
 // ── Fetch (used by both admin + public TV page) ────────
 
@@ -56,7 +59,6 @@ export async function fetchTvDisplayData(): Promise<TvDisplayData> {
       .from('cms_tv_announcements')
       .select('*')
       .eq('is_active', true)
-      .order('priority', { ascending: false })
       .order('created_at', { ascending: false }),
     cmsSupabase
       .from('cms_tv_ticker')
@@ -90,7 +92,7 @@ export async function fetchTvDisplayData(): Promise<TvDisplayData> {
   });
 
   return {
-    announcements: (announcementsRes.data as CmsTvAnnouncement[]) || [],
+    announcements: sortByPriority((announcementsRes.data as CmsTvAnnouncement[]) || []),
     ticker: (tickerRes.data as CmsTvTicker[]) || [],
     events: (eventsRes.data as CmsTvEvent[]) || [],
     settings,
@@ -108,7 +110,6 @@ export async function fetchTvDisplayDataForTarget(target: TvTarget): Promise<TvD
       .select('*')
       .eq('is_active', true)
       .in('target', [target, 'all'])
-      .order('priority', { ascending: false })
       .order('created_at', { ascending: false }),
     cmsSupabase
       .from('cms_tv_ticker')
@@ -143,7 +144,7 @@ export async function fetchTvDisplayDataForTarget(target: TvTarget): Promise<TvD
   });
 
   return {
-    announcements: (announcementsRes.data as CmsTvAnnouncement[]) || [],
+    announcements: sortByPriority((announcementsRes.data as CmsTvAnnouncement[]) || []),
     ticker: (tickerRes.data as CmsTvTicker[]) || [],
     events: (eventsRes.data as CmsTvEvent[]) || [],
     settings,
@@ -309,15 +310,7 @@ export interface LayoutSettings {
   breaking_height: number;
 }
 
-export const DEFAULT_LAYOUT: LayoutSettings = {
-  events_flex: 80,
-  schedule_flex: 20,
-  current_flex: 55,
-  upcoming_flex: 45,
-  ticker_height: 38,
-  headlines_height: 36,
-  breaking_height: 54,
-};
+export const DEFAULT_LAYOUT: LayoutSettings = TV_DEFAULT_LAYOUT;
 
 /**
  * Fetch layout flex settings for a specific TV device.
@@ -325,15 +318,7 @@ export const DEFAULT_LAYOUT: LayoutSettings = {
  */
 export async function fetchLayoutSettings(target: string): Promise<LayoutSettings> {
   const settings = await fetchTvSettings();
-  return {
-    events_flex: clampSetting(settings[`events_flex_${target}`] || settings.events_flex_all, DEFAULT_LAYOUT.events_flex, 20, 90),
-    schedule_flex: clampSetting(settings[`schedule_flex_${target}`] || settings.schedule_flex_all, DEFAULT_LAYOUT.schedule_flex, 10, 80),
-    current_flex: clampSetting(settings[`current_flex_${target}`] || settings.current_flex_all, DEFAULT_LAYOUT.current_flex, 20, 80),
-    upcoming_flex: clampSetting(settings[`upcoming_flex_${target}`] || settings.upcoming_flex_all, DEFAULT_LAYOUT.upcoming_flex, 20, 80),
-    ticker_height: clampSetting(settings[`ticker_height_${target}`] || settings.ticker_height_all, DEFAULT_LAYOUT.ticker_height, 20, 80),
-    headlines_height: clampSetting(settings[`headlines_height_${target}`] || settings.headlines_height_all, DEFAULT_LAYOUT.headlines_height, 20, 80),
-    breaking_height: clampSetting(settings[`breaking_height_${target}`] || settings.breaking_height_all, DEFAULT_LAYOUT.breaking_height, 30, 120),
-  };
+  return resolveTvLayout(settings, target);
 }
 
 /**
@@ -367,6 +352,13 @@ export async function upsertLayoutSettings(
     .upsert(entries, { onConflict: 'key' });
 
   if (error) throw new Error(error.message);
+  if (target === 'all') {
+    const overrides = layoutOverrideKeys(await fetchTvSettings());
+    if (overrides.length) {
+      const { error: resetError } = await cmsSupabase.from('cms_tv_settings').delete().in('key', overrides);
+      if (resetError) throw new Error(resetError.message);
+    }
+  }
   return { success: true };
 }
 
@@ -484,6 +476,18 @@ export async function toggleDevice(
   const { error } = await cmsSupabase
     .from('cms_tv_devices')
     .update({ is_active: !isActive })
+    .eq('id', id);
+  if (error) throw new Error(error.message);
+  return { success: true };
+}
+
+export async function toggleDeviceFacultyInfo(
+  id: string,
+  show: boolean
+): Promise<{ success: boolean; error?: string }> {
+  const { error } = await cmsSupabase
+    .from('cms_tv_devices')
+    .update({ show_faculty_info: show })
     .eq('id', id);
   if (error) throw new Error(error.message);
   return { success: true };

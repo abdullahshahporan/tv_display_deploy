@@ -1,13 +1,15 @@
 // ==========================================
 // Dashboard Shell
-// Single Responsibility: Orchestrates sidebar + page content
-// Open/Closed: New pages are added to the registry — no switch changes
+// Orchestrates sidebar + topbar + page content.
+// New pages are added to PAGE_REGISTRY (and src/components/navigation.ts).
 // ==========================================
 
 "use client";
 
 import AccessRestricted from '@/components/AccessRestricted';
-import Sidebar from '@/components/Sidebar';
+import Sidebar, { SIDEBAR_WIDTH } from '@/components/Sidebar';
+import Topbar from '@/components/Topbar';
+import { FeedbackProvider } from '@/components/ui/Feedback';
 import { useAuth, UserRole } from '@/contexts/AuthContext';
 import { canAccessMenu } from '@/lib/adminPermissions';
 import { ClassRoutinePage } from '@/modules/ClassRoutine';
@@ -16,12 +18,12 @@ import { CourseInfoPage } from '@/modules/CourseInfo';
 import { FacultyInfoPage } from '@/modules/FacultyInfo';
 import { RoomAllocationPage } from '@/modules/RoomAllocation';
 import { TVDisplayPage, TVViewerPage } from '@/modules/TVDisplay';
-import { AnimatePresence, motion } from 'framer-motion';
+import { motion } from 'framer-motion';
+import { LoaderCircle } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 
 // ── Page Registry ──────────────────────────────────────
-// Open/Closed: Add a new page by adding a single entry here.
 
 interface PageEntry {
   /** React element factory. Receives `onMenuChange` for dashboard. */
@@ -32,7 +34,7 @@ interface PageEntry {
 
 const PAGE_REGISTRY: Record<string, PageEntry> = {
   'tv-display':         { render: (onMenuChange) => <TVDisplayPage onMenuChange={onMenuChange} /> },
-  'tv-viewer':           { render: (onMenuChange) => <TVViewerPage onMenuChange={onMenuChange} /> },
+  'tv-viewer':          { render: (onMenuChange) => <TVViewerPage onMenuChange={onMenuChange} /> },
   'faculty-info':       { render: () => <FacultyInfoPage /> },
   'course-info':        { render: () => <CourseInfoPage /> },
   'course-allocation':  { render: () => <CourseAllocationPage /> },
@@ -43,25 +45,23 @@ const PAGE_REGISTRY: Record<string, PageEntry> = {
 // ── Constants ──────────────────────────────────────────
 
 const STORAGE_KEY = 'dashboard_activeMenu';
+const COLLAPSE_KEY = 'dashboard_sidebarCollapsed';
 const DEFAULT_PAGE = 'faculty-info';
 const TEACHER_DEFAULT_PAGE = 'tv-viewer';
 
-const PAGE_VARIANTS = {
-  initial: { opacity: 0, x: 20 },
-  animate: { opacity: 1, x: 0 },
-  exit: { opacity: 0, x: -20 },
-} as const;
+function readStorage(key: string): string | null {
+  try {
+    return typeof window === 'undefined' ? null : localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
 
 // ── Component ──────────────────────────────────────────
 
 export default function Dashboard() {
-  const [activeMenu, setActiveMenu] = useState(() => {
-    if (typeof window !== 'undefined') {
-      return localStorage.getItem(STORAGE_KEY) || DEFAULT_PAGE;
-    }
-    return DEFAULT_PAGE;
-  });
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [activeMenu, setActiveMenu] = useState(() => readStorage(STORAGE_KEY) || DEFAULT_PAGE);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(() => readStorage(COLLAPSE_KEY) === '1');
   const { isAuthenticated, isLoading, user } = useAuth();
   const router = useRouter();
 
@@ -95,7 +95,13 @@ export default function Dashboard() {
     }
   }, [isAuthenticated, isLoading, router]);
 
-  const toggleSidebar = useCallback(() => setSidebarCollapsed(prev => !prev), []);
+  const toggleSidebar = useCallback(() => {
+    setSidebarCollapsed((prev) => {
+      const next = !prev;
+      try { localStorage.setItem(COLLAPSE_KEY, next ? '1' : '0'); } catch { /* storage unavailable */ }
+      return next;
+    });
+  }, []);
 
   // Resolve current page from registry
   const pageContent = useMemo(() => {
@@ -116,58 +122,48 @@ export default function Dashboard() {
   // ── Loading state ──
   if (isLoading) {
     return (
-      <div className="min-h-screen bg-white flex items-center justify-center">
-        <motion.div
-          initial={{ opacity: 0, scale: 0.9 }}
-          animate={{ opacity: 1, scale: 1 }}
-          className="flex flex-col items-center gap-4"
-        >
-          <motion.img
-            src="/kuet-logo.png"
-            alt="KUET"
-            className="w-16 h-16 object-contain"
-            animate={{ y: [0, -14, 0] }}
-            transition={{ repeat: Infinity, duration: 2, ease: 'easeInOut' }}
-          />
-          <p className="text-gray-600 font-semibold">Loading dashboard...</p>
-        </motion.div>
+      <div className="flex min-h-screen items-center justify-center bg-canvas">
+        <div className="flex flex-col items-center gap-5" role="status">
+          <span className="flex h-16 w-16 items-center justify-center rounded-2xl border border-line bg-surface p-2 shadow-card">
+            <img src="/kuet-logo.png" alt="" className="h-full w-full object-contain" />
+          </span>
+          <div className="flex items-center gap-2 text-sm text-ink-muted">
+            <LoaderCircle className="h-4 w-4 animate-spin text-brand" aria-hidden />
+            Loading dashboard…
+          </div>
+        </div>
       </div>
     );
   }
 
   if (!isAuthenticated) return null;
 
-  return (
-    <div className="min-h-screen bg-white">
-      <Sidebar
-        activeItem={activeMenu}
-        onMenuChange={setActiveMenu}
-        isCollapsed={sidebarCollapsed}
-        onToggleCollapse={toggleSidebar}
-      />
+  const sidebarWidth = sidebarCollapsed ? SIDEBAR_WIDTH.collapsed : SIDEBAR_WIDTH.expanded;
 
-      {/* Main Content Area */}
-      <motion.main
-        animate={{ marginLeft: sidebarCollapsed ? 80 : 280 }}
-        transition={{ duration: 0.3, ease: 'easeInOut' }}
-        className="min-h-screen"
-      >
-        <div className="p-6">
-          <AnimatePresence mode="wait">
+  return (
+    <FeedbackProvider>
+      <div className="min-h-screen bg-canvas">
+        <Sidebar
+          activeItem={activeMenu}
+          onMenuChange={setActiveMenu}
+          isCollapsed={sidebarCollapsed}
+          onToggleCollapse={toggleSidebar}
+        />
+
+        <div style={{ paddingLeft: sidebarWidth }} className="flex min-h-screen flex-col">
+          <Topbar activeMenu={activeMenu} />
+          <main className="mx-auto w-full max-w-[1600px] flex-1 px-6 py-6 lg:px-8 lg:py-8">
             <motion.div
               key={activeMenu}
-              variants={PAGE_VARIANTS}
-              initial="initial"
-              animate="animate"
-              exit="exit"
-              transition={{ duration: 0.3 }}
+              initial={{ opacity: 0, y: 6 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.2, ease: [0.2, 0, 0, 1] }}
             >
               {pageContent}
             </motion.div>
-          </AnimatePresence>
+          </main>
         </div>
-      </motion.main>
-
-    </div>
+      </div>
+    </FeedbackProvider>
   );
 }
