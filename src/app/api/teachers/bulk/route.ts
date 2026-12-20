@@ -11,6 +11,7 @@ import { randomBytes } from 'crypto';
 import { hashPassword } from '@/lib/passwordUtils';
 import { requireServerSession } from '@/lib/serverAuth';
 import { PHOTO_URL_REGEX } from '@/lib/validators';
+import { isDeletedTeacher, restoreDeletedTeacher } from '@/lib/teacherRestore';
 import { getSupabaseAdmin, isSupabaseAdminConfigured } from '@/lib/supabaseAdmin';
 
 interface BulkTeacherItem {
@@ -72,24 +73,40 @@ export async function POST(request: NextRequest) {
     if (validItems.length === 0) return Response.json({ inserted: 0, skipped, errors });
 
     const { data: existingTeachers, error: lookupError } = await db.from('teachers')
-      .select('teacher_uid').in('teacher_uid', validItems.map(item => item.short_code));
+      .select('teacher_uid, user_id, profile:profiles(is_active)').in('teacher_uid', validItems.map(item => item.short_code));
     if (lookupError) throw lookupError;
     const existingCodes = new Set((existingTeachers ?? []).map(row => row.teacher_uid));
+    // A deleted teacher's code brings that teacher back with the CSV details.
+    let restored = 0;
+    const restoredCodes = new Set<string>();
+    for (const row of (existingTeachers ?? []).filter(isDeletedTeacher)) {
+      const item = validItems.find(candidate => candidate.short_code === row.teacher_uid);
+      if (!item) continue;
+      restoredCodes.add(item.short_code);
+      try {
+        await restoreDeletedTeacher(db, row.user_id, item);
+        restored++;
+      } catch (error: unknown) {
+        skipped++;
+        errors.push(`Could not restore deleted teacher ${item.short_code}: ${error instanceof Error ? error.message : 'unknown error'}`);
+      }
+    }
+    const remainingItems = validItems.filter(item => !restoredCodes.has(item.short_code));
     // An existing teacher is not re-created, but a Photo URL in the CSV still updates their photo.
     let updated = 0;
-    for (const item of validItems.filter(row => existingCodes.has(row.short_code) && row.photo_url)) {
+    for (const item of remainingItems.filter(row => existingCodes.has(row.short_code) && row.photo_url)) {
       const { error } = await db.from('teachers').update({ photo_url: item.photo_url }).eq('teacher_uid', item.short_code);
       if (error) errors.push(`Photo for ${item.short_code} was not saved: ${error.message}`);
       else updated++;
     }
-    const newTeachers = validItems.filter(item => {
+    const newTeachers = remainingItems.filter(item => {
       if (!existingCodes.has(item.short_code)) return true;
       if (item.photo_url) return false;
       skipped++;
       errors.push(`Skipped ${item.short_code}: a teacher with this short code already exists.`);
       return false;
     });
-    if (newTeachers.length === 0) return Response.json({ inserted: 0, updated, skipped, errors });
+    if (newTeachers.length === 0) return Response.json({ inserted: restored, updated, skipped, errors });
 
     // The schema needs a profile row, but CSV teachers get no usable password.
     const prepared = await Promise.all(newTeachers.map(async item => ({
@@ -110,7 +127,7 @@ export async function POST(request: NextRequest) {
     const { error: profileError } = await db.from('profiles').insert(profileRows);
     if (profileError) {
       errors.push(`Profile batch insert failed: ${profileError.message}`);
-      return Response.json({ inserted: 0, skipped, errors });
+      return Response.json({ inserted: restored, updated, skipped, errors });
     }
 
     // Batch insert teacher records
@@ -130,11 +147,11 @@ export async function POST(request: NextRequest) {
       // Rollback profiles
       const userIds = prepared.map(p => p.userId);
       await db.from('profiles').delete().in('user_id', userIds);
-      return Response.json({ inserted: 0, updated, skipped, errors });
+      return Response.json({ inserted: restored, updated, skipped, errors });
     }
 
     return Response.json({
-      inserted: prepared.length,
+      inserted: prepared.length + restored,
       updated,
       skipped,
       errors,

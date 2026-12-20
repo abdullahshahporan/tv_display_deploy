@@ -10,6 +10,7 @@ import { randomBytes } from 'crypto';
 import { badRequest, internalError, conflict, noContent, ok } from '@/lib/apiResponse';
 import { PHOTO_URL_REGEX, requireField, requireFields, runValidations } from '@/lib/validators';
 import { WITH_PROFILE } from '@/lib/queryConstants';
+import { isDeletedTeacher, restoreDeletedTeacher } from '@/lib/teacherRestore';
 import { getSupabaseAdmin, isSupabaseAdminConfigured } from '@/lib/supabaseAdmin';
 import { requireServerSession } from '@/lib/serverAuth';
 import { withAdminRateLimit } from '@/lib/withRateLimit';
@@ -55,8 +56,15 @@ export const POST = withAdminRateLimit(async function POST(request: NextRequest)
     if (validationError) return badRequest(validationError);
     if (!/^[A-Z0-9]{1,12}$/.test(short_code)) return badRequest('Short code must be 1-12 letters or digits');
 
-    const { data: existing } = await db.from('teachers').select('user_id').eq('teacher_uid', short_code).limit(1);
-    if (existing?.length) return conflict('A teacher with this short code already exists');
+    const { data: existing } = await db.from('teachers').select('user_id, profile:profiles(is_active)').eq('teacher_uid', short_code).limit(1);
+    const found = existing?.[0];
+    if (found && !isDeletedTeacher(found)) return conflict('A teacher with this short code already exists');
+    if (found) {
+      await restoreDeletedTeacher(db, found.user_id, { full_name, phone, designation, photo_url });
+      const { data: restored, error: restoredError } = await db.from('teachers').select(WITH_PROFILE).eq('user_id', found.user_id).single();
+      if (restoredError) throw restoredError;
+      return ok(restored);
+    }
 
     // A profile row is required by the schema; teachers do not receive a sign-in password.
     const tempUserId = crypto.randomUUID();
