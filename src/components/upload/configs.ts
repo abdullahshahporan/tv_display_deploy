@@ -112,6 +112,8 @@ export const teacherUploadConfig: UploadEntityConfig = {
       label: 'Contact No.',
       required: true,
       aliases: ['contact_no', 'contact no', 'phone', 'phone_number', 'mobile', 'contact'],
+      // Excel drops the leading 0 of Bangladeshi mobile numbers (01759… becomes 1759…).
+      transform: (v) => (/^1[3-9]\d{8}$/.test(v.trim()) ? `0${v.trim()}` : v.trim()),
     },
     {
       key: 'designation',
