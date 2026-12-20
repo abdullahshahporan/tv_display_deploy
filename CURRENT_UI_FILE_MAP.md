@@ -12,6 +12,7 @@
 | মেনু ক্লিক করলে কোন পেজ খুলবে | `src/Home/dashboard.tsx`-এর `PAGE_REGISTRY` | পেজ নির্বাচন, toast/confirm provider, dashboard layout |
 | রং, theme (light/dark), motion | `src/app/globals.css`-এর `:root` ও `.dark` token, `tailwind.config.ts` | KUET green palette একবারই এখানে; পেজে hex রং লিখবেন না, `bg-brand`, `text-ink`, `border-line` ইত্যাদি ব্যবহার করুন |
 | Button, Input/Select/Textarea, Modal, Toast, Confirm, Badge, Tabs, Card, StatCard, PageHeader, EmptyState, Skeleton, Table | `src/components/ui/Button.tsx`, `Form.tsx`, `Modal.tsx`, `Feedback.tsx` (`useToast`, `useConfirm`), `Display.tsx` | সব পেজের সাধারণ UI; নতুন পেজ এগুলো দিয়েই বানান। Table-এ `className="ui-table"` |
+| Mark করে একসাথে delete (Teacher Info, Course List, Room Info, Teacher & Course, Class Routine) | `src/components/ui/Selection.tsx` (`Checkbox`, `useSelection`, `SelectionBar`, `useBulkDelete`), `src/lib/bulkDelete.ts` | প্রতিটি marked item একটি একটি করে আগের single-delete API দিয়েই মোছে, তাই server-এর সব check থাকে; যেগুলো মোছা যায়নি toast-এ কারণসহ দেখায়। শুধু দেখা যাচ্ছে এমন (filter-এর ভেতরের) row mark হয় |
 | Favicon, app/installer/tray icon | `scripts/generate-brand-assets.mjs` (`npm run brand:assets`) | `public/kuet-logo.png` থেকে সব icon বানায়; output commit করা থাকে |
 
 বর্তমানে admin-এর মেনু: **Teacher Info → Course List → Teacher & Course → Room Info → Class Routine → TV Display**। Teacher-এর মেনুতে শুধু **TV Display viewer**। অনুমতি অনুযায়ী মেনু কমতে পারে। Role Governance এই local deployment-এর অংশ নয়; পুরোনো source local-only `.cleanup-backup/`-এ সংরক্ষিত।
@@ -20,7 +21,7 @@
 
 | মেনু | Visual edit | Data/functional edit | API ও সংরক্ষণ |
 | --- | --- | --- | --- |
-| **Teacher Info** | `src/modules/FacultyInfo/FacultyInfoPage.tsx`, `FacultyCard.tsx` | Add teacher: name, short code, designation, contact; card-এ শুধু Edit/Delete action। `src/services/teacherService.ts` API call করে; Delete পুরোনো routine অক্ষত রেখে profile inactive করে। | `src/app/api/teachers/route.ts`; `profiles`, `teachers` টেবিল |
+| **Teacher Info** | `src/modules/FacultyInfo/FacultyInfoPage.tsx`, `FacultyCard.tsx` | Add teacher: name, short code, designation, contact; card-এ শুধু Edit/Delete action। `src/services/teacherService.ts` API call করে; Delete পুরোনো routine অক্ষত রেখে profile inactive করে। একই short code আবার Add বা CSV import করলে সেই teacher নতুন তথ্যসহ ফিরে আসে (`src/lib/teacherRestore.ts`)। CSV-তে Excel যে mobile number-এর শুরুর 0 ফেলে দেয়, import তা ফিরিয়ে দেয়। | `src/app/api/teachers/route.ts`; `profiles`, `teachers` টেবিল |
 | **Course List** | `src/modules/CourseInfo/CourseInfoPage.tsx` | Course form, list, edit/delete: একই পেজ | `src/app/api/courses/route.ts`; `courses` টেবিল |
 | **Teacher & Course** | `src/modules/CourseAllocation/CourseAllocationPage.tsx` | Permanent teacher নির্বাচন, visiting teacher-এর নাম লেখা, term/session/section অনুযায়ী assignment: একই পেজ | `src/app/api/course-offerings/route.ts`; `course_offerings` টেবিল |
 | **Room Info** | `src/modules/RoomAllocation/RoomAllocationPage.tsx` | Add/Edit form-এ Room No., Block, Floor; `src/services/roomService.ts` API call করে। Referenced room number বদলাতে DB বাধা দেয়, block/floor edit করা যায়। | `src/app/api/rooms/route.ts`; `rooms` টেবিল |
@@ -69,7 +70,7 @@ Desktop player ও browser TV viewer লোকাল content/settings প্র�
 | DB client ও local PostgREST সংযোগ | `src/lib/supabaseAdmin.ts`, `src/lib/supabaseServer.ts`, `src/app/rest/v1/[...path]/route.ts` |
 | Type/field definitions | `src/types/database.ts`, `src/types/cms.ts` |
 
-**কাজের নিয়ম:** শুধু রং, spacing, label বা layout বদলালে সংশ্লিষ্ট `Page.tsx`/CSS edit করুন। Save, validation বা data selection বদলালে page → service → API route → SQL schema এই ক্রমে মিলিয়ে দেখুন। নতুন মেনু বা permission যোগ করলে `Sidebar.tsx`, `dashboard.tsx`, `StaffManagementPage.tsx` এবং দুই permission ফাইল একসঙ্গে দেখুন।
+**কাজের নিয়ম:** শুধু রং, spacing, label বা layout বদলালে সংশ্লিষ্ট `Page.tsx`/CSS edit করুন। Save, validation বা data selection বদলালে page → service → API route → SQL schema এই ক্রমে মিলিয়ে দেখুন। নতুন মেনু বা permission যোগ করলে `Sidebar.tsx`, `dashboard.tsx` এবং দুই permission ফাইল একসঙ্গে দেখুন।
 
 ## Windows app-এর চেহারা
 

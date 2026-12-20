@@ -83,12 +83,8 @@ flowchart LR
 
 | File/group | কী বদলাবেন |
 | --- | --- |
-| `src/components/ui/SpotlightCard.tsx`, `FormPicker.tsx` | একাধিক dashboard page-এর card ও select |
-| `src/components/ui/LightRays.tsx`, `PillButton.tsx` | sign-in visual controls |
-| `src/components/ui/AnimatedCounter.tsx`, `AnimatedList.tsx`, `MagicBento.tsx`, `MatrixGrid.tsx`, `Reveal.tsx`, `SectionHeading.tsx`, `iconMap.ts` | shared UI primitives; বর্তমান visible module-এ ব্যবহার না থাকলে feature আনতে আগে import trace করুন |
-| `src/components/ThemeToggle.tsx`, `src/contexts/ThemeContext.tsx`, `src/styles/colors.ts` | theme/style state ও palette |
-| `src/components/RateLimitQueue.tsx`, `src/hooks/useRateLimit.ts` | API 429 queue feedback UI |
-| `src/components/AuthHomeRedirect.tsx` | পুরোনো auth/home redirect helper; বর্তমান `/` route আলাদা |
+| `src/components/ui/SpotlightCard.tsx` | TV Display page-এর card |
+| `src/contexts/ThemeContext.tsx` | light/dark theme state (`Topbar.tsx`-এর বোতাম ও `src/app/layout.tsx` ব্যবহার করে); রং `src/app/globals.css`-এ |
 
 ## 4. Officer-এর actual কাজের sequence
 
@@ -150,7 +146,7 @@ Teacher Info + Course List + Room Info
 
 ## 5. API call এবং authorization map
 
-`src/lib/httpClient.ts`-এর `apiClient` base `/api`; `getList/get/post/patch/delete` সাধারণ JSON response normalize করে। কিছু page সরাসরি `fetch('/api/...')` করে। Route file হলো Next App Router-এর `src/app/api/**/route.ts`। Server-side database client `src/lib/supabaseAdmin.ts` (service role), lazy proxy `src/lib/supabaseServer.ts`; typed shapes `src/types/database.ts`, `src/types/cms.ts`, `src/types/index.ts`।
+`src/lib/httpClient.ts`-এর `apiClient` base `/api`; `getList/get/post/patch/delete` সাধারণ JSON response normalize করে। কিছু page সরাসরি `fetch('/api/...')` করে। Route file হলো Next App Router-এর `src/app/api/**/route.ts`। Server-side database client `src/lib/supabaseAdmin.ts` (service role), lazy proxy `src/lib/supabaseServer.ts`; typed shapes `src/types/database.ts`, `src/types/cms.ts`।
 
 | HTTP path | Methods | কে ব্যবহার করে / guard | Main table বা কাজ | Route file |
 | --- | --- | --- | --- | --- |
@@ -178,7 +174,7 @@ Teacher Info + Course List + Room Info
 
 **Permission chain:** `src/lib/serverAuth.ts` HMAC session cookie (`kuet_session`, 10-hour TTL) verify করে; protected request-এ `profiles.is_active`, role এবং `session_version` আবার DB-তে দেখে। Admin permission `admins.permissions` থেকে load; URL/method→module map `src/lib/serverAdminPermissions.ts`। `src/lib/adminPermissions.ts` শুধু sidebar selection। `src/lib/rateLimiter.ts`, `withRateLimit.ts` admin endpoint concurrency/429 handling; `src/lib/validators.ts`, `apiResponse.ts`, `passwordUtils.ts`, `authThrottle.ts` validation/response/password/rate guard। `src/app/api/data/[table]/route.ts` signed user-এর জন্য 30-second authenticated DB JWT তৈরি করে; SQL RLS শেষ boundary।
 
-`/api/tv-display/snapshot` public TV read endpoint; এখানে admin credential পাঠানো হয় না। `/rest/v1` browser-এর build-time `desktop-public-anon` marker সরিয়ে PostgREST-এ anon role ব্যবহার করে; actual `LOCAL_PUBLIC_ANON_KEY` ও service key installed PC-তে runtime-এ তৈরি হয়। `src/lib/supabase.ts`, `supabaseUser.ts`, `cmsAdmin.ts`, `cmsService.ts`-এ পুরোনো নাম আছে—local deployment-এর env/config দেখে edit করতে হবে।
+`/api/tv-display/snapshot` public TV read endpoint; এখানে admin credential পাঠানো হয় না। `/rest/v1` browser-এর build-time `desktop-public-anon` marker সরিয়ে PostgREST-এ anon role ব্যবহার করে; actual `LOCAL_PUBLIC_ANON_KEY` ও service key installed PC-তে runtime-এ তৈরি হয়। `src/lib/supabase.ts`, `cmsAdmin.ts`, `cmsService.ts`-এ পুরোনো নাম আছে—local deployment-এর env/config দেখে edit করতে হবে।
 
 ## 6. SQL schema ও data ownership
 
