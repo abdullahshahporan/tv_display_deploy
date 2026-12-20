@@ -14,6 +14,7 @@ import {
 import { cmsSupabase } from '@/services/cmsService';
 import { getCmsAdminClient } from '@/lib/cmsAdmin';
 import { resolveTvScheduleRange } from '@/services/tvScheduleResolver';
+import { snapshotEtag } from '@/lib/tvSnapshotEtag';
 import { supabase } from '@/lib/supabaseServer';
 import { toFacultyMembers, type FacultyRow } from '@/lib/tvFaculty';
 
@@ -196,11 +197,7 @@ export async function GET(request: NextRequest) {
   if (Object.keys(content).length > 0) snapshot.content = content;
   if (Object.keys(errors).length > 0) snapshot.errors = errors;
 
-  const etag = `"${revision({
-    target: snapshot.target,
-    revisions: snapshot.revisions,
-    errors: snapshot.errors,
-  })}"`;
+  const etag = snapshotEtag(snapshot.target, snapshot.revisions, snapshot.errors);
   if (request.headers.get('if-none-match') === etag) {
     return new NextResponse(null, { status: 304, headers: responseHeaders(etag) });
   }
