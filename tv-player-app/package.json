@@ -1,6 +1,6 @@
 {
   "name": "tv-player-app",
-  "version": "1.2.8",
+  "version": "1.2.9",
   "author": "KUET CSE",
   "description": "Electron-based TV Player for dual-monitor signage display",
   "main": "dist-electron/main.js",
