@@ -5,6 +5,7 @@ import { Badge, type BadgeTone, Card, PageHeader, StatCard } from '@/components/
 import { Alert, EmptyState, Skeleton, useConfirm, useToast } from '@/components/ui/Feedback';
 import { Input, SearchInput, Select } from '@/components/ui/Form';
 import { Modal } from '@/components/ui/Modal';
+import { Checkbox, SelectionBar, useBulkDelete, useSelection } from '@/components/ui/Selection';
 import { FileUploadModal, roomUploadConfig } from '@/components/upload';
 import { cn } from '@/lib/cn';
 import { DBRoom, DBRoomType } from '@/lib/supabase';
@@ -144,6 +145,20 @@ export default function RoomAllocationPage() {
   }), [rooms]);
 
   const hasFilters = filterType !== 'all' || searchQuery.trim() !== '';
+  const visibleIds = useMemo(() => filteredRooms.map((r) => r.room_number), [filteredRooms]);
+  const selection = useSelection(visibleIds);
+  const bulkDelete = useBulkDelete();
+
+  const handleDeleteMarked = () => bulkDelete.run(
+    filteredRooms.filter((r) => selection.isMarked(r.room_number)),
+    {
+      noun: ['room', 'rooms'],
+      message: 'Rooms used by routine slots or bookings are not deleted. This cannot be undone.',
+      remove: async (r) => { const result = await deleteRoom(r.room_number); return result.success ? null : result.error || 'Delete failed'; },
+      describe: (r) => r.room_number,
+      onDone: async () => { selection.clear(); await loadRooms(); },
+    },
+  );
   const set = (key: keyof typeof EMPTY_FORM) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) =>
     setFormData((prev) => ({ ...prev, [key]: e.target.value }));
 
@@ -179,8 +194,25 @@ export default function RoomAllocationPage() {
           <option value="all">All room types</option>
           {ROOM_TYPES.map((t) => <option key={t.value} value={t.value}>{t.plural}</option>)}
         </Select>
+        {!loading && filteredRooms.length > 0 && (
+          <Checkbox
+            checked={selection.allMarked}
+            indeterminate={selection.someMarked}
+            onChange={selection.toggleAll}
+            label="Mark all shown rooms"
+            text="Mark all"
+          />
+        )}
         {!loading && <p className="text-sm text-ink-muted sm:ml-auto">{filteredRooms.length} of {rooms.length} rooms</p>}
       </div>
+
+      <SelectionBar
+        count={selection.count}
+        noun={['room', 'rooms']}
+        onClear={selection.clear}
+        onDelete={handleDeleteMarked}
+        busy={bulkDelete.busy}
+      />
 
       {loading && rooms.length === 0 ? (
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3" aria-busy="true" aria-label="Loading rooms">
@@ -227,9 +259,16 @@ export default function RoomAllocationPage() {
                 className={cn(
                   'flex flex-col rounded-xl border bg-surface shadow-card transition-colors duration-quick',
                   inactive ? 'border-dashed border-line-strong' : 'border-line hover:border-line-strong',
+                  selection.isMarked(room.room_number) && 'border-brand ring-1 ring-brand',
                 )}
               >
                 <div className="flex items-start gap-3 p-5 pb-4">
+                  <Checkbox
+                    checked={selection.isMarked(room.room_number)}
+                    onChange={(on) => selection.toggle(room.room_number, on)}
+                    label={`Mark room ${room.room_number}`}
+                    className="mt-3"
+                  />
                   <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-brand-soft text-brand-strong">
                     <Icon className="h-5 w-5" aria-hidden />
                   </span>

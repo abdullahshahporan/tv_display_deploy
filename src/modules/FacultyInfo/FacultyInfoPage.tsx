@@ -5,6 +5,7 @@ import { Avatar, Card, PageHeader } from '@/components/ui/Display';
 import { Alert, EmptyState, Skeleton, useConfirm, useToast } from '@/components/ui/Feedback';
 import { Input, SearchInput, Select } from '@/components/ui/Form';
 import { Modal } from '@/components/ui/Modal';
+import { Checkbox, SelectionBar, useBulkDelete, useSelection } from '@/components/ui/Selection';
 import { FileUploadModal, teacherUploadConfig } from '@/components/upload';
 import { TeacherDesignation, TeacherWithAuth } from '@/lib/supabase';
 import {
@@ -84,6 +85,20 @@ export default function FacultyInfoPage() {
   const activeTeachers = filteredTeachers.filter((t) => !t.is_on_leave);
   const onLeaveTeachers = filteredTeachers.filter((t) => t.is_on_leave);
   const hasFilters = filterDesignation !== 'all' || searchTerm.trim() !== '';
+  const visibleIds = useMemo(() => filteredTeachers.map((t) => t.user_id), [filteredTeachers]);
+  const selection = useSelection(visibleIds);
+  const bulkDelete = useBulkDelete();
+
+  const handleDeleteMarked = () => bulkDelete.run(
+    filteredTeachers.filter((t) => selection.isMarked(t.user_id)),
+    {
+      noun: ['teacher', 'teachers'],
+      message: 'They will be removed from Teacher Info. Existing routine records are kept. Adding the same short code later restores a teacher.',
+      remove: async (t) => { const result = await deleteTeacher(t.user_id); return result.success ? null : result.error || 'Delete failed'; },
+      describe: (t) => t.teacher_uid,
+      onDone: async () => { selection.clear(); await loadTeachers(); },
+    },
+  );
 
   // ── Actions ─────────────────────────────────────────
 
@@ -193,6 +208,7 @@ export default function FacultyInfoPage() {
     onDelete: handleDelete,
     onToggleHead: handleToggleHead,
     onPhoto: handlePhoto,
+    onMark: (teacher: TeacherWithAuth, on: boolean) => selection.toggle(teacher.user_id, on),
   };
 
   // ── Render ──────────────────────────────────────────
@@ -227,12 +243,29 @@ export default function FacultyInfoPage() {
           <option value="all">All designations</option>
           {DESIGNATION_OPTIONS.map((d) => <option key={d.value} value={d.value}>{d.label}</option>)}
         </Select>
+        {!loading && !loadError && filteredTeachers.length > 0 && (
+          <Checkbox
+            checked={selection.allMarked}
+            indeterminate={selection.someMarked}
+            onChange={selection.toggleAll}
+            label="Mark all shown teachers"
+            text="Mark all"
+          />
+        )}
         {!loading && !loadError && (
           <p className="text-sm text-ink-muted sm:ml-auto">
             {filteredTeachers.length} of {teachers.length} teachers
           </p>
         )}
       </div>
+
+      <SelectionBar
+        count={selection.count}
+        noun={['teacher', 'teachers']}
+        onClear={selection.clear}
+        onDelete={handleDeleteMarked}
+        busy={bulkDelete.busy}
+      />
 
       {loadError ? (
         <Alert
@@ -280,7 +313,7 @@ export default function FacultyInfoPage() {
           {activeTeachers.length > 0 && (
             <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
               {activeTeachers.map((teacher) => (
-                <FacultyCard key={teacher.user_id} teacher={teacher} {...cardHandlers} />
+                <FacultyCard key={teacher.user_id} teacher={teacher} marked={selection.isMarked(teacher.user_id)} {...cardHandlers} />
               ))}
             </div>
           )}
@@ -295,7 +328,7 @@ export default function FacultyInfoPage() {
               </div>
               <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
                 {onLeaveTeachers.map((teacher) => (
-                  <FacultyCard key={teacher.user_id} teacher={teacher} {...cardHandlers} />
+                  <FacultyCard key={teacher.user_id} teacher={teacher} marked={selection.isMarked(teacher.user_id)} {...cardHandlers} />
                 ))}
               </div>
             </section>

@@ -1,6 +1,7 @@
 "use client";
 
 import { Avatar, Badge, type BadgeTone } from '@/components/ui/Display';
+import { Checkbox } from '@/components/ui/Selection';
 import { TeacherDesignation, TeacherWithAuth } from '@/lib/supabase';
 import { cn } from '@/lib/cn';
 import { AnimatePresence, motion } from 'framer-motion';
@@ -15,6 +16,8 @@ interface FacultyCardProps {
   onToggleHead: (teacher: TeacherWithAuth) => void;
   /** A file adds or replaces the photo; null removes it. */
   onPhoto: (teacher: TeacherWithAuth, file: File | null) => Promise<void>;
+  marked: boolean;
+  onMark: (teacher: TeacherWithAuth, marked: boolean) => void;
 }
 
 export const DESIGNATION_OPTIONS: Array<{ value: TeacherDesignation; label: string }> = [
@@ -36,7 +39,7 @@ export const designationLabel = (designation: TeacherDesignation) =>
 
 const MENU_WIDTH = 208;
 
-export default function FacultyCard({ teacher, onUpdate, onDelete, onToggleHead, onPhoto }: FacultyCardProps) {
+export default function FacultyCard({ teacher, onUpdate, onDelete, onToggleHead, onPhoto, marked, onMark }: FacultyCardProps) {
   const fileRef = useRef<HTMLInputElement>(null);
   const [photoBusy, setPhotoBusy] = useState(false);
   const changePhoto = async (file: File | null) => {
@@ -103,9 +106,16 @@ export default function FacultyCard({ teacher, onUpdate, onDelete, onToggleHead,
       className={cn(
         'flex h-full flex-col rounded-xl border bg-surface p-5 shadow-card transition-colors duration-quick',
         teacher.is_on_leave ? 'border-dashed border-line-strong' : 'border-line hover:border-line-strong',
+        marked && 'border-brand ring-1 ring-brand',
       )}
     >
       <div className="flex items-start gap-3.5">
+        <Checkbox
+          checked={marked}
+          onChange={(on) => onMark(teacher, on)}
+          label={`Mark ${teacher.full_name}`}
+          className="mt-1"
+        />
         <button
           type="button"
           onClick={() => fileRef.current?.click()}

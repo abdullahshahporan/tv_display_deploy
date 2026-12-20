@@ -5,6 +5,7 @@ import { Avatar, Badge, type BadgeTone, PageHeader, StatCard, TableCard, TableSk
 import { Alert, EmptyState, useConfirm, useToast } from '@/components/ui/Feedback';
 import { Input, SearchInput, Select } from '@/components/ui/Form';
 import { Modal } from '@/components/ui/Modal';
+import { Checkbox, SelectionBar, useBulkDelete, useSelection } from '@/components/ui/Selection';
 import { courseAllocationUploadConfig, FileUploadModal } from '@/components/upload';
 import { cn } from '@/lib/cn';
 import { DBCourse, isSupabaseConfigured, supabase } from '@/lib/supabase';
@@ -478,6 +479,27 @@ export default function CourseAllocationPage() {
   };
 
   const hasFilters = filterType !== 'all' || filterStatus !== 'all' || search.trim() !== '';
+  const visibleOfferings = useMemo(
+    () => filteredCourses.flatMap((c) => (offeringsByCourse.get(c.id) ?? []).map((offering) => ({ offering, course: c }))),
+    [filteredCourses, offeringsByCourse],
+  );
+  const visibleIds = useMemo(() => visibleOfferings.map((v) => v.offering.id), [visibleOfferings]);
+  const selection = useSelection(visibleIds);
+  const bulkDelete = useBulkDelete();
+
+  const handleRemoveMarked = () => bulkDelete.run(
+    visibleOfferings.filter((v) => selection.isMarked(v.offering.id)),
+    {
+      noun: ['assignment', 'assignments'],
+      message: 'The marked teachers will no longer teach these courses. Routine slots that use these assignments may also be affected.',
+      remove: async ({ offering }) => {
+        const res = await fetch(`/api/course-offerings?id=${encodeURIComponent(offering.id)}`, { method: 'DELETE' });
+        return res.ok ? null : errorFrom(await res.json().catch(() => null), `Server returned ${res.status}`);
+      },
+      describe: ({ offering, course }) => `${offeringTeacherName(offering)} (${course.code})`,
+      onDone: async () => { selection.clear(); await fetchData(); },
+    },
+  );
 
   return (
     <div className="space-y-6">
@@ -539,7 +561,25 @@ export default function CourseAllocationPage() {
           <option value="unassigned">Without a teacher</option>
           <option value="assigned">With a teacher</option>
         </Select>
+        {visibleIds.length > 0 && (
+          <Checkbox
+            checked={selection.allMarked}
+            indeterminate={selection.someMarked}
+            onChange={selection.toggleAll}
+            label="Mark all shown assignments"
+            text="Mark all assignments"
+            className="lg:ml-auto"
+          />
+        )}
       </div>
+
+      <SelectionBar
+        count={selection.count}
+        noun={['assignment', 'assignments']}
+        onClear={selection.clear}
+        onDelete={handleRemoveMarked}
+        busy={bulkDelete.busy}
+      />
 
       <TableCard
         busy={loading}
@@ -599,8 +639,16 @@ export default function CourseAllocationPage() {
                             return (
                               <li
                                 key={offering.id}
-                                className="flex max-w-lg items-center gap-2.5 rounded-lg border border-line bg-surface px-2.5 py-1.5"
+                                className={cn(
+                                  'flex max-w-lg items-center gap-2.5 rounded-lg border bg-surface px-2.5 py-1.5',
+                                  selection.isMarked(offering.id) ? 'border-brand ring-1 ring-brand' : 'border-line',
+                                )}
                               >
+                                <Checkbox
+                                  checked={selection.isMarked(offering.id)}
+                                  onChange={(on) => selection.toggle(offering.id, on)}
+                                  label={`Mark ${name} on ${course.code}`}
+                                />
                                 <Avatar name={name} size="sm" />
                                 <div className="min-w-0 flex-1">
                                   <p className="truncate text-sm font-medium">{name}</p>

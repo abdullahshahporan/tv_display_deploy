@@ -3,6 +3,7 @@
 import { Button } from '@/components/ui/Button';
 import { Badge } from '@/components/ui/Display';
 import { Modal } from '@/components/ui/Modal';
+import { Checkbox } from '@/components/ui/Selection';
 import { cn } from '@/lib/cn';
 import { Clock, Layers, MapPin, Trash2, Users } from 'lucide-react';
 import React, { useMemo, useState } from 'react';
@@ -21,12 +22,16 @@ import { DisplaySlot } from './types';
 interface RoutineGridProps {
   displaySlots: DisplaySlot[];
   onDeleteSlot: (slotIds: string[]) => void;
+  /** In mark mode a click marks a class instead of opening its details. */
+  markMode: boolean;
+  isMarked: (id: string) => boolean;
+  onMark: (ids: string[], marked: boolean) => void;
 }
 
 const HEAD_CELL = 'border-b border-r border-line bg-surface-muted';
 const BODY_CELL = 'border-b border-r border-line';
 
-export default function RoutineGrid({ displaySlots, onDeleteSlot }: RoutineGridProps) {
+export default function RoutineGrid({ displaySlots, onDeleteSlot, markMode, isMarked, onMark }: RoutineGridProps) {
   const [selectedSlots, setSelectedSlots] = useState<DisplaySlot[] | null>(null);
   const today = useMemo(() => new Date().getDay(), []);
 
@@ -96,17 +101,26 @@ export default function RoutineGrid({ displaySlots, onDeleteSlot }: RoutineGridP
 
                       const slots = getSlotsForCell(day.value, period);
                       const maxSpan = getRoutineCellSpan(displaySlots, day.value, periodIndex);
+                      const markable = slots.filter((s) => !s.isImported).map((s) => s.id);
+                      const cellMarked = markable.length > 0 && markable.every(isMarked);
+                      // Mark mode: a click marks every class in the cell; the details window marks one.
+                      const open = () => (markMode && markable.length ? onMark(markable, !cellMarked) : setSelectedSlots(slots));
+                      const pressed = markMode && markable.length ? cellMarked : undefined;
 
                       return (
                         <React.Fragment key={`cell-${day.value}-${period.id}`}>
                           <td colSpan={maxSpan} className={cn(BODY_CELL, 'h-[84px] p-1.5 align-middle', isToday && 'bg-brand-soft/30')}>
                             {slots.length === 1 ? (
-                              <SlotCard slot={slots[0]} onOpen={() => setSelectedSlots(slots)} />
+                              <SlotCard slot={slots[0]} onOpen={open} pressed={pressed} />
                             ) : slots.length > 1 ? (
                               <button
                                 type="button"
-                                onClick={() => setSelectedSlots(slots)}
-                                className="flex h-full w-full flex-col items-center justify-center gap-1 rounded-lg border border-warning/30 bg-warning-soft px-2.5 py-2 text-center transition-colors duration-quick hover:border-warning/60"
+                                onClick={open}
+                                aria-pressed={pressed}
+                                className={cn(
+                                  'flex h-full w-full flex-col items-center justify-center gap-1 rounded-lg border border-warning/30 bg-warning-soft px-2.5 py-2 text-center transition-colors duration-quick hover:border-warning/60',
+                                  pressed && 'border-brand ring-2 ring-brand',
+                                )}
                               >
                                 <span className="flex items-center gap-1 text-xs font-medium text-ink-muted">
                                   <Layers className="h-3.5 w-3.5" aria-hidden /> {slots.length} classes at once
@@ -150,7 +164,15 @@ export default function RoutineGrid({ displaySlots, onDeleteSlot }: RoutineGridP
           {selectedSlots?.map((slot) => (
             <li key={slot.id} className={cn('rounded-lg border p-4', getSlotColorLight(slot.course_type))}>
               <div className="flex items-start justify-between gap-3">
-                <div className="min-w-0">
+                {!slot.isImported && (
+                  <Checkbox
+                    checked={isMarked(slot.id)}
+                    onChange={(on) => onMark([slot.id], on)}
+                    label={`Mark ${slot.course_code}${slot.class_label ? ` (${slot.class_label})` : ''}`}
+                    className="mt-1"
+                  />
+                )}
+                <div className="min-w-0 flex-1">
                   <p className="text-[15px] font-semibold text-ink">{slot.course_code}{slot.class_label ? ` (${slot.class_label})` : ''}</p>
                   <p className="text-sm text-ink-muted">{slot.course_title}</p>
                 </div>
@@ -201,19 +223,21 @@ export default function RoutineGrid({ displaySlots, onDeleteSlot }: RoutineGridP
   );
 }
 
-function SlotCard({ slot, onOpen }: { slot: DisplaySlot; onOpen: () => void }) {
+function SlotCard({ slot, onOpen, pressed }: { slot: DisplaySlot; onOpen: () => void; pressed?: boolean }) {
   const teacherText = slot.slot_kind === 'supervisor' ? 'Meet your supervisor' : slot.isImported && slot.teachers.length === 1 && slot.teachers[0]?.full_name
     ? slot.teachers[0].full_name : formatCombinedTeacherInitials(slot.teachers);
   return (
     <button
       type="button"
       onClick={onOpen}
+      aria-pressed={pressed}
       title={`${slot.course_code}${slot.class_label ? ` (${slot.class_label})` : ''} — ${slot.course_title}\n${slot.slot_kind === 'supervisor' ? 'Meet your supervisor' : formatCombinedTeacherNames(slot.teachers)}${slot.room_number ? `\nRoom ${slot.room_number}` : ''}`}
       className={cn(
         'flex h-full w-full flex-col items-center justify-center gap-0.5 rounded-lg border px-2.5 py-2 text-center',
         'transition-[border-color,box-shadow] duration-quick ease-std hover:shadow-card hover:border-line-strong',
         getSlotColorLight(slot.course_type),
         slot.isImported && 'ring-1 ring-warning/50',
+        pressed && 'border-brand ring-2 ring-brand',
       )}
     >
       <span className="text-[13px] font-semibold leading-tight text-ink">{slot.course_code}{slot.class_label ? ` (${slot.class_label})` : ''}</span>

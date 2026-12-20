@@ -5,6 +5,7 @@ import { Badge, type BadgeTone, PageHeader, StatCard, TableCard, TableSkeletonRo
 import { Alert, EmptyState, useConfirm, useToast } from '@/components/ui/Feedback';
 import { Input, SearchInput, Select, Textarea } from '@/components/ui/Form';
 import { Modal } from '@/components/ui/Modal';
+import { Checkbox, SelectionBar, useBulkDelete, useSelection } from '@/components/ui/Selection';
 import { courseUploadConfig, FileUploadModal } from '@/components/upload';
 import { cn } from '@/lib/cn';
 import { DBCourse } from '@/lib/supabase';
@@ -271,6 +272,23 @@ export default function CourseInfoPage() {
   };
 
   const hasFilters = filterType !== 'all' || search.trim() !== '';
+  const visibleIds = useMemo(() => filteredCourses.map((c) => c.id), [filteredCourses]);
+  const selection = useSelection(visibleIds);
+  const bulkDelete = useBulkDelete();
+
+  const handleDeleteMarked = () => bulkDelete.run(
+    filteredCourses.filter((c) => selection.isMarked(c.id)),
+    {
+      noun: ['course', 'courses'],
+      message: 'They will be removed permanently. Courses that are assigned to a teacher are not deleted.',
+      remove: async (c) => {
+        const res = await fetch(`/api/courses?id=${encodeURIComponent(c.id)}`, { method: 'DELETE' });
+        return res.ok ? null : errorFrom(await readJson(res), `Server returned ${res.status}`);
+      },
+      describe: (c) => c.code,
+      onDone: async () => { selection.clear(); setExpandedId(null); await fetchCourses(); },
+    },
+  );
 
   return (
     <div className="space-y-6">
@@ -314,6 +332,14 @@ export default function CourseInfoPage() {
         </Button>
       </div>
 
+      <SelectionBar
+        count={selection.count}
+        noun={['course', 'courses']}
+        onClear={selection.clear}
+        onDelete={handleDeleteMarked}
+        busy={bulkDelete.busy}
+      />
+
       <TableCard
         busy={loading}
         footer={<span>Showing {filteredCourses.length} of {stats.total} courses</span>}
@@ -321,6 +347,15 @@ export default function CourseInfoPage() {
         <table className="ui-table">
           <thead>
             <tr>
+              <th className="w-10 !pr-0">
+                <Checkbox
+                  checked={selection.allMarked}
+                  indeterminate={selection.someMarked}
+                  onChange={selection.toggleAll}
+                  label="Mark all shown courses"
+                  disabled={filteredCourses.length === 0}
+                />
+              </th>
               <th className="w-10" aria-label="Expand" />
               <th>Code</th>
               <th>Title</th>
@@ -331,10 +366,10 @@ export default function CourseInfoPage() {
           </thead>
           <tbody>
             {loading && courses.length === 0 ? (
-              <TableSkeletonRows columns={6} />
+              <TableSkeletonRows columns={7} />
             ) : filteredCourses.length === 0 ? (
               <tr>
-                <td colSpan={6}>
+                <td colSpan={7}>
                   <EmptyState
                     icon={BookOpen}
                     title={hasFilters ? 'No courses match these filters' : 'No courses yet'}
@@ -355,7 +390,14 @@ export default function CourseInfoPage() {
                 const type = course.course_type || 'Theory';
                 return (
                   <React.Fragment key={course.id}>
-                    <tr className="cursor-pointer" onClick={() => setExpandedId(expanded ? null : course.id)}>
+                    <tr className={cn('cursor-pointer', selection.isMarked(course.id) && '!bg-brand-soft')} onClick={() => setExpandedId(expanded ? null : course.id)}>
+                      <td className="!pr-0">
+                        <Checkbox
+                          checked={selection.isMarked(course.id)}
+                          onChange={(on) => selection.toggle(course.id, on)}
+                          label={`Mark ${course.code}`}
+                        />
+                      </td>
                       <td className="!pr-0">
                         <button
                           type="button"
@@ -385,7 +427,7 @@ export default function CourseInfoPage() {
                     </tr>
                     {expanded && (
                       <tr className="!bg-surface-muted hover:!bg-surface-muted">
-                        <td />
+                        <td colSpan={2} />
                         <td colSpan={5} className="!py-4">
                           <div className="grid grid-cols-1 gap-6 md:grid-cols-3">
                             <div className="md:col-span-2">

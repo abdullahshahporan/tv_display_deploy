@@ -5,12 +5,13 @@ import { Card, PageHeader } from '@/components/ui/Display';
 import { Alert, EmptyState, Skeleton, useConfirm, useToast } from '@/components/ui/Feedback';
 import { Input, Select } from '@/components/ui/Form';
 import { Modal } from '@/components/ui/Modal';
+import { Checkbox, SelectionBar, useBulkDelete, useSelection } from '@/components/ui/Selection';
 import { FileUploadModal, createRoutineUploadConfig } from '@/components/upload';
 import { DBRoutineSlotWithDetails, isSupabaseConfigured } from '@/lib/supabase';
 import { addRoutineSlot, deleteRoutineSlot, getRoutineSlots } from '@/services/routineService';
 import { getAllTeachers } from '@/services/teacherService';
 import type { TeacherWithAuth } from '@/types/database';
-import { CalendarClock, Plus, Printer, Trash2, Upload } from 'lucide-react';
+import { CalendarClock, Check, ListChecks, Plus, Printer, Trash2, Upload } from 'lucide-react';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import AddRoutineSlot, { AddSlotPayload } from './AddRoutineSlot';
 import ClassRoutinePrintView, { RoutineCoordinator, RoutinePrintInfo } from './ClassRoutinePrintView';
@@ -43,6 +44,29 @@ export default function ClassRoutinePage() {
 
   const displaySlots = useMemo(() => groupSlotsForDisplay(rawSlots), [rawSlots]);
   const termLabel = TERMS.find((t) => t.value === selectedTerm)?.label ?? selectedTerm;
+  const markableIds = useMemo(() => displaySlots.filter((s) => !s.isImported).map((s) => s.id), [displaySlots]);
+  const selection = useSelection(markableIds);
+  const bulkDelete = useBulkDelete();
+  const [markMode, setMarkMode] = useState(false);
+  const markSlots = (ids: string[], on: boolean) => ids.forEach((id) => selection.toggle(id, on));
+
+  const handleDeleteMarked = () => bulkDelete.run(
+    displaySlots.filter((s) => selection.isMarked(s.id)),
+    {
+      noun: ['class', 'classes'],
+      message: 'The marked classes are removed from this routine and the TV schedule. Combined classes lose every teacher’s entry.',
+      remove: async (slot) => {
+        for (const id of slot.slotIds) {
+          const result = await deleteRoutineSlot(id);
+          if (!result.success) return result.error || 'Failed to remove the slot';
+        }
+        return null;
+      },
+      describe: (slot) => `${slot.course_code}${slot.class_label ? ` (${slot.class_label})` : ''}`,
+      // Reload even after a partial failure so the grid matches the database.
+      onDone: async () => { selection.clear(); await loadRoutine(); },
+    },
+  );
 
   const loadRoutine = useCallback(async () => {
     // Ignore responses that arrive after the officer already picked another term/section.
@@ -186,7 +210,37 @@ export default function ClassRoutinePage() {
         </Card>
       ) : displaySlots.length > 0 ? (
         <>
-          <RoutineGrid displaySlots={displaySlots} onDeleteSlot={handleDeleteSlot} />
+          <div className="flex flex-wrap items-center gap-4">
+            <Button
+              variant={markMode ? 'primary' : 'secondary'}
+              size="sm"
+              icon={markMode ? Check : ListChecks}
+              aria-pressed={markMode}
+              onClick={() => { if (markMode) selection.clear(); setMarkMode(!markMode); }}
+            >
+              {markMode ? 'Done marking' : 'Mark classes'}
+            </Button>
+            {markMode && (
+              <>
+                <Checkbox
+                  checked={selection.allMarked}
+                  indeterminate={selection.someMarked}
+                  onChange={selection.toggleAll}
+                  label={`Mark every class in ${termLabel}, section ${selectedSection}`}
+                  text="Mark all classes in this routine"
+                />
+                <p className="text-sm text-ink-muted">Click a class to mark it.</p>
+              </>
+            )}
+          </div>
+          <SelectionBar
+            count={selection.count}
+            noun={['class', 'classes']}
+            onClear={selection.clear}
+            onDelete={handleDeleteMarked}
+            busy={bulkDelete.busy}
+          />
+          <RoutineGrid displaySlots={displaySlots} onDeleteSlot={handleDeleteSlot} markMode={markMode} isMarked={selection.isMarked} onMark={markSlots} />
           <RoutineStats displaySlots={displaySlots} />
         </>
       ) : null}
